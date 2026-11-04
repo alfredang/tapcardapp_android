@@ -4,7 +4,7 @@ This is the end-to-end guide to ship **Tapcard** to Google Play. Steps that **on
 (they need your Google login) are marked **[YOU]**; everything else is already done in this repo or
 scripted.
 
-- **Package name:** `com.tertiaryinfotech.tapcard`
+- **Package name:** `com.tertiaryinfotech.tapcardapp` (corporate Play account; the original `com.tertiaryinfotech.tapcard` is retired)
 - **App name:** Tapcard — Digital Business Card
 - **Developer:** Tertiary Infotech Academy Pte. Ltd.
 

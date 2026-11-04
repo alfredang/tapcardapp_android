@@ -11,6 +11,10 @@
 
 **Scan paper business cards, turn them into shareable digital cards with a QR code — all on-device.**
 
+[![Get it on Google Play](https://img.shields.io/badge/Get%20it%20on-Google%20Play-414141?logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.tertiaryinfotech.tapcardapp)
+
+**[Get it on Google Play →](https://play.google.com/store/apps/details?id=com.tertiaryinfotech.tapcardapp)** (v1.4 in review)
+
 [Website](https://tapcard.tertiaryinfotech.com) · [Report Bug](https://github.com/alfredang/tapcardapp_android/issues) · [Request Feature](https://github.com/alfredang/tapcardapp_android/issues)
 
 </div>
@@ -153,8 +157,10 @@ See [PLAY_STORE_SETUP.md](PLAY_STORE_SETUP.md) for the full Play Store submissio
 
 ## Privacy
 
-Tapcard has **no backend**. The camera is used only to photograph a business card, and the text is
-read entirely on-device by ML Kit. Cards are stored in the app's private storage and never uploaded.
+The camera is used only to photograph a business card, and the text is read entirely
+on-device by ML Kit. Signing in (email/password, email OTP or Google) links the app to your
+Tapcard account at [tapcard.tertiaryinfotech.com](https://tapcard.tertiaryinfotech.com), which
+hosts your public card page and syncs your card settings with the web app.
 See [store/privacy-policy.md](store/privacy-policy.md).
 
 ## Contributing
