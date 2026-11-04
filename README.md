@@ -11,9 +11,11 @@
 
 **Scan paper business cards, turn them into shareable digital cards with a QR code — all on-device.**
 
+<p><a href="https://play.google.com/store/apps/details?id=com.tertiaryinfotech.tapcardapp"><img alt="Get it on Google Play" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="80"></a></p>
+
 [![Get it on Google Play](https://img.shields.io/badge/Get%20it%20on-Google%20Play-414141?logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.tertiaryinfotech.tapcardapp)
 
-**[Get it on Google Play →](https://play.google.com/store/apps/details?id=com.tertiaryinfotech.tapcardapp)** (v1.4 in review)
+**[Get it on Google Play →](https://play.google.com/store/apps/details?id=com.tertiaryinfotech.tapcardapp)**
 
 [Website](https://tapcard.tertiaryinfotech.com) · [Report Bug](https://github.com/alfredang/tapcardapp_android/issues) · [Request Feature](https://github.com/alfredang/tapcardapp_android/issues)
 
