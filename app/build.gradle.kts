@@ -12,7 +12,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.tertiaryinfotech.tapcard"
+        applicationId = "com.tertiaryinfotech.tapcardapp"
         minSdk = 26
         targetSdk = 36
         versionCode = 5
