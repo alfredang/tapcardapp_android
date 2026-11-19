@@ -87,7 +87,7 @@ object CardLinks {
     /** The number a card is reached on: WhatsApp field, else mobile, else office line. */
     fun whatsappNumber(card: DigitalCard, countryCode: String): String? =
         listOf(card.whatsapp, card.phone, card.officePhone)
-            .firstOrNull { it.isNotBlank() }
+            .firstOrNull { it.count(Char::isDigit) >= 6 }
             ?.let { PhoneNumber.internationalDigits(it, countryCode) }
             ?.takeIf { it.isNotEmpty() }
 
@@ -124,47 +124,107 @@ object CardLinks {
     fun publicUrl(card: DigitalCard): String? =
         card.slug.takeIf { it.isNotBlank() }?.let { "${ApiConfig.PUBLIC_WEB_URL}/c/$it" }
 
-    /**
-     * Which modes this card can actually serve. WhatsApp and Card need a published
-     * card (the QR routes through the card page); LinkedIn needs a profile; the
-     * offline vCard always works.
-     */
-    fun availableModes(card: DigitalCard, countryCode: String): List<QrMode> = buildList {
-        val published = publicUrl(card) != null
-        if (published && whatsappNumber(card, countryCode) != null) add(QrMode.WHATSAPP)
-        if (linkedInUrl(card) != null) add(QrMode.LINKEDIN)
-        if (published) add(QrMode.CARD)
-        add(QrMode.CONTACT)
-    }
-
-    /** The preferred mode if the card supports it, otherwise the best available one. */
-    fun resolveMode(card: DigitalCard, preferred: QrMode, countryCode: String): QrMode {
-        val modes = availableModes(card, countryCode)
-        return if (preferred in modes) preferred else modes.first()
-    }
+    private val honorifics = setOf("dr", "mr", "mrs", "ms", "mdm", "miss", "prof", "er", "ir")
 
     /**
-     * What the QR encodes. WhatsApp routes through the card page with `?wa=1`,
-     * which hands off to wa.me on arrival (with the owner's country code applied
-     * server-side). Encoding wa.me directly would be one hop shorter, but a
-     * scanner without WhatsApp would be bounced to an app store and lose the
-     * contact — via the card page they always land on something useful.
+     * "https://wa.me/6596983731?text=Hi%20Alfred%2C%20I%20have%20added%20your%20contact%20to%20my%20WhatsApp."
+     * — what the WhatsApp QR encodes when no WhatsApp contact link is on file.
+     * It has to be wa.me itself: WhatsApp's own scanner rejects any other URL as
+     * "not a valid WhatsApp QR code", and a redirect through the card page left
+     * iPhone Camera users stranded in the browser. Same text as the web's
+     * `whatsappChatQr` and the iOS app.
      */
-    fun qrPayload(card: DigitalCard, mode: QrMode, countryCode: String): String {
-        val url = publicUrl(card)
-        val vcard by lazy { VCard.build(card, countryCode) }
-        return when (mode) {
-            QrMode.WHATSAPP -> url?.let { "$it?wa=1&src=qr" } ?: vcard
-            QrMode.CARD -> url?.let { "$it?src=qr" } ?: vcard
-            QrMode.LINKEDIN -> linkedInUrl(card) ?: vcard
-            QrMode.CONTACT -> vcard
+    fun whatsappChatQr(digits: String, name: String): String {
+        val first = name.trim().split(Regex("\\s+"))
+            .firstOrNull { it.isNotBlank() && it.lowercase().trim('.') !in honorifics }
+            .orEmpty()
+        val intro = if (first.isEmpty()) "Hi, I have added your contact to my WhatsApp."
+        else "Hi $first, I have added your contact to my WhatsApp."
+        return "https://wa.me/$digits?text=${percentEncode(intro)}"
+    }
+
+    /** RFC 3986 percent-encoding (spaces as %20, not "+", which WhatsApp would show literally). */
+    private fun percentEncode(text: String): String = buildString {
+        for (b in text.toByteArray(Charsets.UTF_8)) {
+            val c = b.toInt().toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c in "-._~") append(c)
+            else append("%%%02X".format(b.toInt() and 0xFF))
         }
     }
 
-    fun caption(mode: QrMode): String = when (mode) {
-        QrMode.WHATSAPP -> "Scan to chat with me on WhatsApp"
+    private val contactLinkPattern =
+        Regex("(?:wa\\.me|api\\.whatsapp\\.com)/qr/([A-Za-z0-9]+)", RegexOption.IGNORE_CASE)
+
+    /**
+     * Pulls your WhatsApp contact link out of pasted text or a scanned QR — the
+     * share text WhatsApp gives wraps it in a sentence — as
+     * "https://wa.me/qr/<code>". Null when there is none. Same rule as the
+     * backend's `whatsappQrLink`.
+     */
+    fun whatsappContactLink(text: String): String? =
+        contactLinkPattern.find(text)?.let { "https://wa.me/qr/${it.groupValues[1]}" }
+
+    /**
+     * Modes offered for this card. WhatsApp and LinkedIn are always offered: when
+     * the card lacks the number or profile they need, the panel asks for it
+     * inline instead of quietly showing some other code. The card link needs a
+     * published card; the offline vCard always works.
+     */
+    fun availableModes(card: DigitalCard): List<QrMode> = buildList {
+        add(QrMode.WHATSAPP)
+        add(QrMode.LINKEDIN)
+        if (publicUrl(card) != null) add(QrMode.CARD)
+        add(QrMode.CONTACT)
+    }
+
+    /** The preferred mode if the card offers it, otherwise the first one that has a code to show. */
+    fun resolveMode(card: DigitalCard, preferred: QrMode, countryCode: String, whatsappQr: String = ""): QrMode {
+        val modes = availableModes(card)
+        if (preferred in modes) return preferred
+        return modes.firstOrNull { qrUrl(card, it, countryCode, whatsappQr) != null } ?: QrMode.CONTACT
+    }
+
+    /** True when the WhatsApp QR is your own WhatsApp contact code (adds you) rather than a chat link. */
+    fun addsWhatsAppContact(mode: QrMode, whatsappQr: String): Boolean =
+        mode == QrMode.WHATSAPP && whatsappQr.isNotBlank()
+
+    /**
+     * What the QR encodes, or null when the card lacks what the mode needs (no
+     * number for WhatsApp, no LinkedIn profile, not published for the card link).
+     *
+     *  - WhatsApp: your WhatsApp contact link when one is on file (Settings →
+     *    WhatsApp QR), else a wa.me chat link with a short intro.
+     *  - LinkedIn: the profile URL itself.
+     *  - Card: the public card page.
+     *  - Contact: the offline vCard.
+     */
+    fun qrUrl(card: DigitalCard, mode: QrMode, countryCode: String, whatsappQr: String = ""): String? =
+        when (mode) {
+            QrMode.WHATSAPP -> whatsappQr.takeIf { it.isNotBlank() }
+                ?: whatsappNumber(card, countryCode)?.let { whatsappChatQr(it, card.name) }
+            QrMode.LINKEDIN -> linkedInUrl(card)
+            QrMode.CARD -> publicUrl(card)?.let { "$it?src=qr" }
+            QrMode.CONTACT -> VCard.build(card, countryCode)
+        }
+
+    /** [qrUrl], falling back to the offline vCard so there is always something to encode. */
+    fun qrPayload(card: DigitalCard, mode: QrMode, countryCode: String, whatsappQr: String = ""): String =
+        qrUrl(card, mode, countryCode, whatsappQr) ?: VCard.build(card, countryCode)
+
+    fun caption(mode: QrMode, whatsappQr: String = ""): String = when (mode) {
+        QrMode.WHATSAPP -> if (whatsappQr.isNotBlank()) "Scan to add me on WhatsApp" else "Scan to chat on WhatsApp"
         QrMode.LINKEDIN -> "Scan to connect on LinkedIn"
         QrMode.CARD -> "Scan to open my card"
         QrMode.CONTACT -> "Scan to save my contact"
+    }
+
+    /** One-line explanation under the caption. */
+    fun detail(card: DigitalCard, mode: QrMode, countryCode: String, whatsappQr: String = ""): String = when (mode) {
+        QrMode.WHATSAPP ->
+            if (whatsappQr.isNotBlank()) "Saves you as a WhatsApp contact — the same code as in WhatsApp."
+            else "Opens a WhatsApp chat with ${whatsappNumber(card, countryCode)?.let { "+$it" } ?: "you"}, with an intro message ready to send."
+        QrMode.LINKEDIN -> "Opens your LinkedIn profile so they can connect in one tap."
+        QrMode.CARD -> "Opens your digital card — they can save your contact from there."
+        QrMode.CONTACT -> "Works offline — saves your details straight to their phone."
     }
 }

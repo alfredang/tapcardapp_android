@@ -28,6 +28,19 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import com.tertiaryinfotech.tapcard.util.Appearance
+import com.tertiaryinfotech.tapcard.util.Biometrics
+import com.tertiaryinfotech.tapcard.util.CardLinks
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
@@ -97,6 +110,9 @@ fun SettingsScreen(vm: CardViewModel) {
     var confirmDelete by remember { mutableStateOf(false) }
     var showDesign by remember { mutableStateOf(false) }
     var showCountry by remember { mutableStateOf(false) }
+    var showWhatsappQr by remember { mutableStateOf(false) }
+    var showFeedback by remember { mutableStateOf(false) }
+    var biometricError by remember { mutableStateOf<String?>(null) }
     val myCard = vm.cards.firstOrNull()
     // Pick up anything changed on the web since launch.
     LaunchedEffect(Unit) { vm.refreshSettings() }
@@ -156,6 +172,20 @@ fun SettingsScreen(vm: CardViewModel) {
                         icon = Icons.Filled.Public,
                         tint = ColorSync,
                     ) { showCountry = true }
+                    RowDivider()
+                    SettingRow(
+                        title = "WhatsApp QR",
+                        subtitle = when {
+                            vm.settings.whatsappQr.isNotBlank() -> "Adds you as a WhatsApp contact"
+                            myCard != null && CardLinks.whatsappNumber(myCard, vm.settings.countryCode) != null ->
+                                "Opens a chat with +" + CardLinks.whatsappNumber(myCard, vm.settings.countryCode) +
+                                    " · add your own WhatsApp code"
+                            myCard != null -> "Add a mobile or WhatsApp number to your card first"
+                            else -> "Opens a chat · add your own WhatsApp code"
+                        },
+                        icon = Icons.Filled.QrCodeScanner,
+                        tint = ColorSync,
+                    ) { showWhatsappQr = true }
                 }
             }
             if (vm.isAuthenticated) {
@@ -166,6 +196,82 @@ fun SettingsScreen(vm: CardViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                }
+            }
+
+            item { SectionLabel("Appearance") }
+            item {
+                SettingsGroup {
+                    Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SettingIcon(Icons.Filled.DarkMode, ColorPrivacy)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Theme",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    when (vm.appearance) {
+                                        Appearance.SYSTEM -> "Follows your phone's light or dark setting"
+                                        Appearance.LIGHT -> "Always light"
+                                        Appearance.DARK -> "Always dark"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        AppearancePicker(vm.appearance, vm::chooseAppearance)
+                    }
+                }
+            }
+
+            if (vm.isAuthenticated) {
+                item { SectionLabel("Security") }
+                item {
+                    SettingsGroup {
+                        val reason = Biometrics.unavailableReason(context)
+                        Row(
+                            Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SettingIcon(Icons.Filled.Fingerprint, ColorInsights)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Unlock with fingerprint or face",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    if (!vm.biometricEnabled && reason != null) reason
+                                    else "Tapcard locks when you leave the app and opens with your fingerprint or face.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = vm.biometricEnabled,
+                                enabled = vm.biometricEnabled || reason == null,
+                                onCheckedChange = { wanted ->
+                                    // Either way, prove it's you first.
+                                    Biometrics.prompt(
+                                        context,
+                                        title = if (wanted) "Turn on biometric unlock" else "Turn off biometric unlock",
+                                        subtitle = "Confirm it's you",
+                                        onSuccess = { vm.setBiometricLock(wanted) },
+                                        onError = { biometricError = it },
+                                    )
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -215,18 +321,23 @@ fun SettingsScreen(vm: CardViewModel) {
                         )
                     }
                     RowDivider()
+                    SettingRow(
+                        title = "Send feedback",
+                        subtitle = "Message our support line on WhatsApp",
+                        icon = Icons.Filled.Forum,
+                        tint = ColorSync,
+                    ) { showFeedback = true }
+                    RowDivider()
                     SettingRow(title = "Help & support", icon = Icons.Filled.HelpOutline, tint = ColorHelp) {
-                        // Local testing: points at the dev server. Switch to PUBLIC_WEB_URL for release.
                         context.launchSafely(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("${ApiConfig.BASE_URL}/help")),
+                            Intent(Intent.ACTION_VIEW, Uri.parse("${ApiConfig.PUBLIC_WEB_URL}/help")),
                             "No browser available",
                         )
                     }
                     RowDivider()
                     SettingRow(title = "Privacy policy", icon = Icons.Filled.Shield, tint = ColorPrivacy) {
-                        // Local testing: points at the dev server. Switch to PUBLIC_WEB_URL for release.
                         context.launchSafely(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("${ApiConfig.BASE_URL}/privacy")),
+                            Intent(Intent.ACTION_VIEW, Uri.parse("${ApiConfig.PUBLIC_WEB_URL}/privacy")),
                             "No browser available",
                         )
                     }
@@ -267,18 +378,32 @@ fun SettingsScreen(vm: CardViewModel) {
                 SettingsGroup {
                     SettingRow(
                         title = "Tapcard",
-                        subtitle = "Your smart digital business card",
+                        subtitle = "Turns a paper business card into a live digital card: scan it on your phone, " +
+                            "pick one of 20 designs, share it by link, QR or NFC, and keep contacts, " +
+                            "follow-ups and analytics in one place.",
                         icon = Icons.Filled.CreditCard,
                         tint = BrandBlue,
                         showChevron = false,
                         onClick = {},
                     )
+                    RowDivider()
+                    SettingRow(
+                        title = "Tertiary Infotech Academy Pte Ltd",
+                        subtitle = "tertiaryinfotech.com",
+                        icon = Icons.Filled.Public,
+                        tint = ColorNeutral,
+                    ) {
+                        context.launchSafely(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tertiaryinfotech.com")),
+                            "No browser available",
+                        )
+                    }
                 }
             }
 
             item {
                 Text(
-                    "Tapcard · v${BuildConfig.VERSION_NAME}",
+                    "Tapcard · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
@@ -294,7 +419,29 @@ fun SettingsScreen(vm: CardViewModel) {
         CardDesignSheet(
             card = myCard,
             onApply = { theme, accent -> vm.updateCardDesign(myCard, theme, accent) },
+            onRemoveBanner = {
+                vm.updateCardInPlace(myCard, myCard.copy(coverBanner = ""))
+            },
             onDismiss = { showDesign = false },
+        )
+    }
+
+    if (showWhatsappQr) {
+        WhatsAppQrSheet(
+            saved = vm.settings.whatsappQr,
+            onSave = vm::setWhatsappQr,
+            onDismiss = { showWhatsappQr = false },
+        )
+    }
+
+    if (showFeedback) FeedbackDialog(onDismiss = { showFeedback = false })
+
+    biometricError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { biometricError = null },
+            title = { Text("Biometric unlock") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { biometricError = null }) { Text("OK") } },
         )
     }
 
@@ -453,7 +600,12 @@ private fun SettingIcon(icon: ImageVector, tint: Color) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CardDesignSheet(card: DigitalCard, onApply: (String, Long) -> Unit, onDismiss: () -> Unit) {
+private fun CardDesignSheet(
+    card: DigitalCard,
+    onApply: (String, Long) -> Unit,
+    onRemoveBanner: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     var theme by remember(card.id) { mutableStateOf(card.theme) }
     var accent by remember(card.id) { mutableStateOf(card.accentColor) }
     ModalBottomSheet(
@@ -477,6 +629,11 @@ private fun CardDesignSheet(card: DigitalCard, onApply: (String, Long) -> Unit, 
             )
             Spacer(Modifier.height(16.dp))
             CardFace(card.copy(theme = theme, accentColor = accent))
+            if (card.coverBanner.isNotBlank()) {
+                TextButton(onClick = onRemoveBanner) {
+                    Text("Use the design's banner instead", color = DangerRed, fontSize = 13.sp)
+                }
+            }
             Spacer(Modifier.height(20.dp))
             SectionLabel("Style")
             Spacer(Modifier.height(8.dp))
@@ -485,7 +642,7 @@ private fun CardDesignSheet(card: DigitalCard, onApply: (String, Long) -> Unit, 
                 onApply(theme, accent)
             }
             Spacer(Modifier.height(18.dp))
-            SectionLabel("Accent colour")
+            SectionLabel("Colour scheme")
             Spacer(Modifier.height(8.dp))
             ColorPicker(selected = accent, themeKey = theme) {
                 accent = it
@@ -536,5 +693,96 @@ private fun CountryCodeDialog(selected: String, onSelect: (String) -> Unit, onDi
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+
+/** System / Light / Dark segmented switch. */
+@Composable
+private fun AppearancePicker(selected: Appearance, onSelect: (Appearance) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Appearance.entries.forEach { option ->
+            val isSelected = option == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (isSelected) BrandBlue else Color.Transparent)
+                    .semantics {
+                        role = Role.Tab
+                        this.selected = isSelected
+                    }
+                    .tappable { onSelect(option) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    option.label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Feedback — a title and a message, sent to the Tertiary Infotech WhatsApp
+ * Business line. The wa.me link works whether or not WhatsApp is installed.
+ */
+@Composable
+private fun FeedbackDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var title by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Feedback") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    placeholder = { Text("What's this about?") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text("Message") },
+                    minLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Opens WhatsApp to our support line, +65 8866 6375.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = title.isNotBlank() || message.isNotBlank(),
+                onClick = {
+                    val body = "Tapcard feedback — ${title.trim()}\n\n${message.trim()}"
+                    context.launchSafely(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/6588666375?text=" + Uri.encode(body))),
+                        "No app available to open WhatsApp",
+                    )
+                    onDismiss()
+                },
+            ) { Text("Send via WhatsApp") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

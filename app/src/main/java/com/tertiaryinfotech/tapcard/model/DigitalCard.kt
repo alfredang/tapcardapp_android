@@ -80,22 +80,25 @@ data class DigitalCard(
         ).filter { it.second.isNotBlank() }
 
     /**
-     * Converts a scanned person's card into a saveable [Contact]. The Contact model
-     * has no social fields, so website + socials fold into notes.
+     * Converts a scanned person's card into a saveable [Contact]. Contacts have
+     * no website, landline or social fields, so those go into the notes (same
+     * layout as the iOS app: "Office: …", "Website: …", "LinkedIn: …").
      */
     fun toContact(): Contact {
+        val mobileFirst = phone.trim().ifEmpty { officePhone.trim() }
         val extras = buildList {
-            if (website.isNotBlank()) add("Website: $website")
-            socialLinks.forEach { (label, url) -> add("$label: $url") }
+            if (phone.isNotBlank() && officePhone.isNotBlank()) add("Office: ${officePhone.trim()}")
+            if (website.isNotBlank()) add("Website: ${website.trim()}")
+            socialLinks.forEach { (label, url) -> add("$label: ${url.trim()}") }
         }.joinToString("\n")
         return Contact(
-            name = name,
-            company = company,
-            position = title,
-            email = email,
-            phone = phone,
-            whatsapp = whatsapp,
-            address = address,
+            name = name.trim(),
+            company = company.trim(),
+            position = title.trim(),
+            email = email.trim(),
+            phone = mobileFirst,
+            whatsapp = whatsapp.trim(),
+            address = address.trim(),
             notes = extras,
         )
     }

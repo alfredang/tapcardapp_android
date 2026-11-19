@@ -15,8 +15,8 @@ android {
         applicationId = "com.tertiaryinfotech.tapcardapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.6.8"
 
         vectorDrawables { useSupportLibrary = true }
     }
@@ -112,6 +112,9 @@ dependencies {
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+
+    // Fingerprint / face unlock for the optional app lock (Settings → Security).
+    implementation("androidx.biometric:biometric:1.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

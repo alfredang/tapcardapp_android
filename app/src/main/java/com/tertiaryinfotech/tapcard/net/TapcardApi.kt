@@ -24,6 +24,15 @@ import java.net.URL
 /** Signed-in identity returned by login/register/OTP verify. */
 data class AuthResult(val token: String, val name: String?, val email: String?)
 
+/** Shown wherever an expired or rejected session surfaces — never the raw "Unauthorized". */
+const val SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in again."
+
+/**
+ * The server rejected the bearer token (HTTP 401): it has expired (tokens last
+ * 30 days) or been invalidated. The app returns to sign-in when it sees this.
+ */
+class SessionExpiredException : Exception(SESSION_EXPIRED_MESSAGE)
+
 /** Result of requesting an email OTP — whether the email is a brand-new account. */
 data class OtpRequestResult(val isNewAccount: Boolean)
 
@@ -43,6 +52,14 @@ data class PublishResult(
 object TapcardApi {
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    /**
+     * Called (on the calling coroutine's thread) whenever a token-authenticated
+     * request is answered 401. The view model uses it to end the session and
+     * send the user back to sign-in.
+     */
+    @Volatile
+    var onSessionExpired: (() -> Unit)? = null
 
     // ─── HTTP core ──────────────────────────────────────────────────────────
 
@@ -68,7 +85,33 @@ object TapcardApi {
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
         conn.disconnect()
+        if (code == 401 && token != null) {
+            onSessionExpired?.invoke()
+            throw SessionExpiredException()
+        }
         code to text
+    }
+
+    // ─── Session renewal ────────────────────────────────────────────────────
+
+    /**
+     * Swaps a still-valid token for a fresh 30-day one, so anyone who opens the
+     * app within the token's lifetime stays signed in. Returns null when there is
+     * nothing to change — the route isn't deployed (404), the server hiccuped or
+     * the phone is offline — and the current token is kept. A 401 throws
+     * [SessionExpiredException] like every other authenticated call.
+     */
+    suspend fun refreshToken(token: String): AuthResult? {
+        val (code, text) = try {
+            request("POST", "/api/mobile/token/refresh", token = token, body = "{}")
+        } catch (e: SessionExpiredException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (code !in 200..299) return null
+        val res = runCatching { json.decodeFromString<AuthResponse>(text) }.getOrNull() ?: return null
+        return res.token?.let { AuthResult(it, res.user?.name, res.user?.email) }
     }
 
     private fun errorFrom(bodyText: String, code: Int): String =
@@ -191,10 +234,12 @@ object TapcardApi {
         token: String,
         countryCode: String? = null,
         qrMode: String? = null,
+        whatsappQr: String? = null,
     ): Result<UserSettings> = runCatching {
         val payload = buildJsonObject {
             if (countryCode != null) put("countryCode", countryCode)
             if (qrMode != null) put("qrMode", qrMode)
+            if (whatsappQr != null) put("whatsappQr", whatsappQr)
         }.toString()
         val (code, text) = request("PATCH", "/api/mobile/settings", token = token, body = payload)
         if (code !in 200..299) throw Exception(errorFrom(text, code))

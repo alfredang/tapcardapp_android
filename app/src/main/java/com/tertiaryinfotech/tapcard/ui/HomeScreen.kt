@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Edit
@@ -57,12 +59,18 @@ import androidx.compose.ui.util.lerp
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlueDeep
 import com.tertiaryinfotech.tapcard.ui.theme.DisplayFontFamily
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import com.tertiaryinfotech.tapcard.vm.ScanIntent
 import com.tertiaryinfotech.tapcard.vm.CardViewModel
 import kotlin.math.absoluteValue
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(vm: CardViewModel) {
+    // The camera button asks whose card it is: yours, or someone else's for Contacts.
+    var askWhoseCard by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
         AppBackground()
         Scaffold(
@@ -94,6 +102,19 @@ fun HomeScreen(vm: CardViewModel) {
                             )
                         }
                     },
+                    actions = {
+                        // With a card on file, scanning is mostly for other people's
+                        // cards (to Contacts) — or another card of your own.
+                        if (vm.cards.isNotEmpty()) {
+                            IconButton(onClick = { askWhoseCard = true }) {
+                                Icon(
+                                    Icons.Filled.DocumentScanner,
+                                    contentDescription = "Scan a business card",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
                         titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -107,6 +128,26 @@ fun HomeScreen(vm: CardViewModel) {
                 CardHero(vm, padding)
             }
         }
+    }
+
+    if (askWhoseCard) {
+        AlertDialog(
+            onDismissRequest = { askWhoseCard = false },
+            title = { Text("Whose business card is this?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedActionButton("Someone else's — save to Contacts", Icons.Filled.PersonAdd) {
+                        askWhoseCard = false
+                        vm.scanFor(ScanIntent.CONTACT)
+                    }
+                    OutlinedActionButton("Mine — create a digital card", Icons.Filled.CreditCard) {
+                        askWhoseCard = false
+                        vm.scanFor(ScanIntent.MY_CARD)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { askWhoseCard = false }) { Text("Cancel") } },
+        )
     }
 }
 

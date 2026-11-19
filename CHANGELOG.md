@@ -3,6 +3,55 @@
 All notable changes to Tapcard (Android) are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com).
 
+## [1.6.8] — 2026-11-19 · versionCode 6
+
+Brings the Android app level with iOS 1.6.8. The version number jumps from 1.4
+so both apps share one.
+
+### Fixed
+- **Saving a contact no longer fails with "Unauthorized".** Sign-in tokens last
+  30 days and the app never noticed when one ran out, so every save was refused.
+  The app now renews the session each time it opens (`POST /api/mobile/token/refresh`)
+  and, if the session has ended anyway, returns to sign-in with "Your session has
+  expired. Please sign in again." A contact being saved at that moment — scanned or
+  typed — is kept and its form reopens after you sign in.
+- **WhatsApp QR now scans.** It encodes `wa.me/<number>` with a short intro
+  ("Hi Alfred, I have added your contact to my WhatsApp.") instead of the card page
+  with `?wa=1`, which WhatsApp's own scanner rejected.
+
+### Added
+- **Appearance**: Settings → Appearance → System / Light / Dark. System is the
+  default; the dark palette matches the web's.
+- **Editable scanned contacts**: a scanned business card opens a pre-filled contact
+  form to check and correct before saving, instead of a read-only summary. Office
+  line, website and socials go into the notes.
+- Scan buttons where iOS has them: the camera button on My Card asks whose card it
+  is (someone else's → Contacts, yours → a digital card), and Contacts has its own
+  **Scan a business card** button.
+- **Edit a saved contact** (name, position, company, email, phone, WhatsApp, address,
+  notes, tags), synced with the web CRM.
+- **Your own WhatsApp QR**: Settings → WhatsApp QR reads your WhatsApp contact code
+  from a screenshot or a pasted `wa.me/qr/…` link. The WhatsApp QR on your card is
+  then the same code WhatsApp shows, so scanning adds you as a contact. Synced with
+  the account, the web and iOS.
+- The WhatsApp QR carries WhatsApp's mark, and WhatsApp / LinkedIn are always
+  offered: if the card has no number or profile yet, the panel asks for it inline.
+- **Biometric lock**: Settings → Security → unlock with fingerprint or face. Tapcard
+  locks after a minute away and on every fresh start.
+- Settings → **Send feedback** (WhatsApp support line), the developer link, and the
+  build number beside the version.
+- Card design: **Use the design's banner instead** removes a custom banner.
+
+### Changed
+- A colour scheme picked for a card also colours the contact icons and the
+  **Share card** button on the card screen. "Match design" keeps them neutral.
+- Deleting a published card warns that its public link stops working.
+
+### Not on Android
+- Sign in with Apple, and the Apple Intelligence features (Image Playground banner /
+  photo, on-device model parsing of scanned cards) are Apple-only. Android reads
+  cards with on-device ML Kit and a rule-based parser.
+
 ## [1.4] — 2026-10-15 · versionCode 5
 
 ### Added

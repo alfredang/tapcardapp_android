@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Sell
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Apartment
@@ -88,6 +90,7 @@ import kotlin.math.abs
 fun ContactsScreen(vm: CardViewModel) {
     var showAdd by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Contact?>(null) }
+    var editing by remember { mutableStateOf<Contact?>(null) }
     var query by remember { mutableStateOf("") }
     val shareMyCard = { vm.cards.firstOrNull()?.let { vm.openShare(it) } ?: Unit }
 
@@ -118,6 +121,9 @@ fun ContactsScreen(vm: CardViewModel) {
                     ScreenTitle("Contacts", "Leads and people you've saved", Modifier.weight(1f))
                     IconButton(onClick = shareMyCard) {
                         Icon(Icons.Filled.Share, contentDescription = "Share my card", tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    IconButton(onClick = vm::startScan) {
+                        Icon(Icons.Filled.DocumentScanner, contentDescription = "Scan a business card", tint = MaterialTheme.colorScheme.onSurface)
                     }
                     IconButton(onClick = { showAdd = true }) {
                         Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact", tint = MaterialTheme.colorScheme.onSurface)
@@ -170,10 +176,25 @@ fun ContactsScreen(vm: CardViewModel) {
         )
     }
 
+    editing?.let { contact ->
+        AddContactDialog(
+            initial = contact,
+            onDismiss = { editing = null },
+            onSave = { updated ->
+                editing = null
+                vm.updateContact(updated)
+            },
+        )
+    }
+
     detail?.let { contact ->
         ContactDetailDialog(
             contact = contact,
             onDismiss = { detail = null },
+            onEdit = {
+                detail = null
+                editing = contact
+            },
             onDelete = {
                 detail = null
                 vm.deleteContact(contact)
@@ -417,7 +438,7 @@ private fun EmptyPeople(onShare: () -> Unit) {
 }
 
 @Composable
-private fun ContactDetailDialog(contact: Contact, onDismiss: () -> Unit, onDelete: () -> Unit) {
+private fun ContactDetailDialog(contact: Contact, onDismiss: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     val context = LocalContext.current
     val color = avatarColor(contact.displayName)
 
@@ -528,7 +549,10 @@ private fun ContactDetailDialog(contact: Contact, onDismiss: () -> Unit, onDelet
                     Spacer(Modifier.width(4.dp))
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
-                TextButton(onClick = onDismiss) { Text("Close", fontWeight = FontWeight.SemiBold) }
+                Row {
+                    TextButton(onClick = onEdit) { Text("Edit", fontWeight = FontWeight.SemiBold) }
+                    TextButton(onClick = onDismiss) { Text("Close", fontWeight = FontWeight.SemiBold) }
+                }
             }
             Spacer(Modifier.height(6.dp))
         }
@@ -579,13 +603,17 @@ private fun ActionPill(text: String, icon: ImageVector, modifier: Modifier, fill
 }
 
 @Composable
-private fun AddContactDialog(onDismiss: () -> Unit, onSave: (Contact) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var company by remember { mutableStateOf("") }
-    var position by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
+private fun AddContactDialog(initial: Contact = Contact(), onDismiss: () -> Unit, onSave: (Contact) -> Unit) {
+    var name by remember { mutableStateOf(initial.name) }
+    var company by remember { mutableStateOf(initial.company) }
+    var position by remember { mutableStateOf(initial.position) }
+    var email by remember { mutableStateOf(initial.email) }
+    var phone by remember { mutableStateOf(initial.phone) }
+    var whatsapp by remember { mutableStateOf(initial.whatsapp) }
+    var address by remember { mutableStateOf(initial.address) }
+    var notes by remember { mutableStateOf(initial.notes) }
+    var tags by remember { mutableStateOf(initial.tags) }
+    val isNew = initial.id.isBlank()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -612,7 +640,7 @@ private fun AddContactDialog(onDismiss: () -> Unit, onSave: (Contact) -> Unit) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "Add contact",
+                    if (isNew) "Add contact" else "Edit contact",
                     fontFamily = DisplayFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp,
@@ -632,15 +660,19 @@ private fun AddContactDialog(onDismiss: () -> Unit, onSave: (Contact) -> Unit) {
                 IconField("Position", position, Icons.Filled.Badge, KeyboardType.Text) { position = it }
                 IconField("Email", email, Icons.Filled.Email, KeyboardType.Email) { email = it }
                 IconField("Phone", phone, Icons.Filled.Phone, KeyboardType.Phone) { phone = it }
+                IconField("WhatsApp", whatsapp, Icons.AutoMirrored.Filled.Chat, KeyboardType.Phone) { whatsapp = it }
+                IconField("Address", address, Icons.Filled.LocationOn, KeyboardType.Text, singleLine = false) { address = it }
                 IconField("Notes", notes, Icons.Filled.Description, KeyboardType.Text, singleLine = false) { notes = it }
+                IconField("Tags (comma separated)", tags, Icons.Filled.Sell, KeyboardType.Text) { tags = it }
             }
 
             Spacer(Modifier.height(18.dp))
             PrimaryButton("Save contact", icon = Icons.Filled.PersonAdd) {
                 onSave(
-                    Contact(
+                    initial.copy(
                         name = name, company = company, position = position,
-                        email = email, phone = phone, notes = notes,
+                        email = email, phone = phone, whatsapp = whatsapp,
+                        address = address, notes = notes, tags = tags,
                     ),
                 )
             }

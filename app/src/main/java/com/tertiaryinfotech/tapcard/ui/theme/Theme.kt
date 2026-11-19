@@ -41,17 +41,29 @@ private val LightColors = lightColorScheme(
 )
 
 private val DarkColors = darkColorScheme(
-    primary = BrandBlue,
-    onPrimary = androidx.compose.ui.graphics.Color.White,
-    primaryContainer = BrandBlueDeep,
-    onPrimaryContainer = BrandBlueSoft,
-    secondary = BrandBlueSoft,
+    primary = DarkPrimary,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF2E2360),
+    onPrimaryContainer = Color(0xFFE7E0FF),
+    secondary = DarkCoral,
+    onSecondary = Color(0xFF2A0C06),
+    secondaryContainer = Color(0xFF4A1D15),
+    onSecondaryContainer = Color(0xFFFFE2DC),
+    tertiary = DarkTeal,
+    onTertiary = Color(0xFF03211D),
+    tertiaryContainer = Color(0xFF0B3F38),
+    onTertiaryContainer = Color(0xFFD3F5F0),
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceVariant,
+    surfaceContainerLowest = DarkBackground,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = DarkSurfaceVariant,
+    surfaceContainerHigh = DarkSurfaceVariant,
+    surfaceContainerHighest = DarkMuted,
     outline = DarkOutline,
     outlineVariant = DarkOutline,
 )
@@ -67,9 +79,9 @@ private val AppShapes = Shapes(
 
 @Composable
 fun TapcardTheme(
-    // Product decision: Tapcard is a light-themed app. We intentionally ignore
-    // the system dark setting so the brand looks consistent for everyone.
-    darkTheme: Boolean = false,
+    // Settings → Appearance decides: follow the phone (the default), or pin
+    // light / dark. MainActivity resolves the choice and passes it in.
+    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
     val colors = if (darkTheme) DarkColors else LightColors
@@ -78,6 +90,7 @@ fun TapcardTheme(
         SideEffect {
             val window = (view.context as Activity).window
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
             window.statusBarColor = colors.background.toArgb()
         }
     }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launch window behind the first Compose frame when the phone is in dark mode. -->
+    <color name="splash_background">#0D0916</color>
+</resources>

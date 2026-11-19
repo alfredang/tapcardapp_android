@@ -1,6 +1,8 @@
 package com.tertiaryinfotech.tapcard.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,152 +58,23 @@ import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.vm.CardViewModel
 
 /**
- * Entry point for the contact-review screen. Scanned data is shown read-only
- * (their info, as-is); manual entry gets an editable form. Both save to Contacts.
+ * Check-and-save form for a new contact. A scanned card arrives pre-filled
+ * (read on-device), "Enter manually" arrives blank, and a contact whose save
+ * was interrupted by an expired session arrives exactly as it was left. Every
+ * field is editable, so a misread name or number is fixed before it's saved.
  */
 @Composable
 fun ContactReviewScreen(vm: CardViewModel) {
-    if (vm.contactManualEntry) ManualContactForm(vm) else ScannedContactReview(vm)
-}
-
-/**
- * Read-only review of a scanned person before saving them to Contacts. It's their
- * info, captured as-is — so nothing is editable; you just confirm and save.
- */
-@Composable
-private fun ScannedContactReview(vm: CardViewModel) {
-    val card = vm.draft
+    val contact = vm.contactDraft
+    val scanned = !vm.contactManualEntry && !vm.contactRestored
+    BackHandler { vm.discardContactDraft() }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Column {
-                Spacer(Modifier.height(2.dp))
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .tappable(vm::startScan),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                ScreenTitle("New contact", "Save this person to your contacts")
-            }
-
-            if (card.isBlank) {
-                Text(
-                    "No details were captured from that scan. Go back and try again.",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            } else {
-                // Top — the person's business card, rendered like the real thing.
-                CardFace(card)
-
-                // Read-only detail rows — only the fields that were actually captured.
-                val rows = buildList {
-                    if (card.phone.isNotBlank()) add(Triple(Icons.Filled.Phone, "Mobile", card.phone))
-                    if (card.officePhone.isNotBlank()) add(Triple(Icons.Filled.Call, "Office", card.officePhone))
-                    if (card.whatsapp.isNotBlank()) add(Triple(Icons.AutoMirrored.Filled.Chat, "WhatsApp", card.whatsapp))
-                    if (card.email.isNotBlank()) add(Triple(Icons.Filled.Email, "Email", card.email))
-                    if (card.website.isNotBlank()) add(Triple(Icons.Filled.Language, "Website", card.website))
-                    if (card.address.isNotBlank()) add(Triple(Icons.Filled.LocationOn, "Address", card.address))
-                    card.socialLinks.forEach { (label, url) -> add(Triple(Icons.Filled.Link, label, url)) }
-                }
-
-                if (rows.isNotEmpty()) {
-                    Spacer(Modifier.height(2.dp))
-                    SectionLabel("CONTACT DETAILS")
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(Radius.md))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(Radius.md)),
-                    ) {
-                        rows.forEachIndexed { i, (icon, label, value) ->
-                            DetailRow(icon, label, value)
-                            if (i < rows.lastIndex) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 62.dp)
-                                        .height(1.dp)
-                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(4.dp))
-            PrimaryButton(
-                text = "Save contact",
-                loading = vm.isSaving,
-                enabled = !card.isBlank,
-            ) { vm.saveScannedContact(card.toContact()) }
-            Spacer(Modifier.height(28.dp))
-        }
-    }
-}
-
-@Composable
-private fun DetailRow(icon: ImageVector, label: String, value: String) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(BrandBlue.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.size(14.dp))
-        Column {
-            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                value,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-    }
-}
-
-/**
- * Editable form for entering a contact by hand (from the scanner's "Enter
- * manually"). Its own screen — not a dialog over Contacts. Saves to Contacts.
- */
-@Composable
-private fun ManualContactForm(vm: CardViewModel) {
-    var contact by remember { mutableStateOf(Contact()) }
-
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -212,7 +85,7 @@ private fun ManualContactForm(vm: CardViewModel) {
                     Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .tappable(vm::startScan),
+                        .tappable(vm::discardContactDraft),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -222,22 +95,63 @@ private fun ManualContactForm(vm: CardViewModel) {
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                ScreenTitle("New contact", "Enter their details to save them")
+                ScreenTitle(
+                    if (contact.id.isBlank()) "New contact" else "Edit contact",
+                    when {
+                        vm.contactRestored -> "Picked up where you left off"
+                        scanned -> "Check the details, then save"
+                        else -> "Enter their details to save them"
+                    },
+                )
+            }
+
+            if (vm.contactRestored) {
+                Text(
+                    "Your session had expired before this contact could be saved. Nothing was lost — check it and save.",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.md))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(12.dp),
+                )
+            } else if (scanned && contact == Contact()) {
+                Text(
+                    "Nothing could be read from that scan. Fill the details in by hand, or go back and scan again.",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             EditContactSection {
-                EditField("Name", contact.name, Icons.Filled.Person) { contact = contact.copy(name = it) }
-                EditField("Job title", contact.position, Icons.Filled.Badge) { contact = contact.copy(position = it) }
-                EditField("Company", contact.company, Icons.Filled.Apartment) { contact = contact.copy(company = it) }
-                EditField("Mobile", contact.phone, Icons.Filled.Phone, KeyboardType.Phone) { contact = contact.copy(phone = it) }
-                EditField("WhatsApp", contact.whatsapp, Icons.AutoMirrored.Filled.Chat, KeyboardType.Phone) { contact = contact.copy(whatsapp = it) }
-                EditField("Email", contact.email, Icons.Filled.Email, KeyboardType.Email) { contact = contact.copy(email = it) }
-                EditField("Address", contact.address, Icons.Filled.LocationOn, singleLine = false) { contact = contact.copy(address = it) }
-                EditField("Notes", contact.notes, Icons.Filled.Description, singleLine = false) { contact = contact.copy(notes = it) }
+                EditField("Name", contact.name, Icons.Filled.Person) { vm.contactDraft = contact.copy(name = it) }
+                EditField("Job title", contact.position, Icons.Filled.Badge) { vm.contactDraft = contact.copy(position = it) }
+                EditField("Company", contact.company, Icons.Filled.Apartment) { vm.contactDraft = contact.copy(company = it) }
+                EditField("Email", contact.email, Icons.Filled.Email, KeyboardType.Email) { vm.contactDraft = contact.copy(email = it) }
+                EditField("Phone", contact.phone, Icons.Filled.Phone, KeyboardType.Phone) { vm.contactDraft = contact.copy(phone = it) }
+                EditField("WhatsApp", contact.whatsapp, Icons.AutoMirrored.Filled.Chat, KeyboardType.Phone) { vm.contactDraft = contact.copy(whatsapp = it) }
+                EditField("Address", contact.address, Icons.Filled.LocationOn, singleLine = false) { vm.contactDraft = contact.copy(address = it) }
+                EditField("Notes", contact.notes, Icons.Filled.Description, singleLine = false) { vm.contactDraft = contact.copy(notes = it) }
+                EditField("Tags (comma separated)", contact.tags, Icons.Filled.Link) { vm.contactDraft = contact.copy(tags = it) }
             }
 
             Spacer(Modifier.height(8.dp))
-            PrimaryButton("Save contact", loading = vm.isSaving) { vm.saveScannedContact(contact) }
+            PrimaryButton(
+                "Save contact",
+                loading = vm.isSaving,
+                enabled = contact.name.isNotBlank(),
+            ) { vm.saveScannedContact(contact) }
+            if (contact.name.isBlank()) {
+                Text(
+                    "Add a name to save this contact.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Spacer(Modifier.height(28.dp))
         }
     }

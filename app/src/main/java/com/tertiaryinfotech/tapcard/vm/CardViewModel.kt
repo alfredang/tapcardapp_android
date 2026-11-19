@@ -17,8 +17,13 @@ import com.tertiaryinfotech.tapcard.model.Task
 import com.tertiaryinfotech.tapcard.model.UserSettings
 import com.tertiaryinfotech.tapcard.net.AuthResult
 import com.tertiaryinfotech.tapcard.net.AuthStore
+import com.tertiaryinfotech.tapcard.net.SESSION_EXPIRED_MESSAGE
+import com.tertiaryinfotech.tapcard.net.SessionExpiredException
 import com.tertiaryinfotech.tapcard.net.TapcardApi
 import com.tertiaryinfotech.tapcard.ocr.CardScanner
+import com.tertiaryinfotech.tapcard.util.Appearance
+import com.tertiaryinfotech.tapcard.util.AppearanceStore
+import com.tertiaryinfotech.tapcard.util.CardLinks
 import com.tertiaryinfotech.tapcard.util.CardParser
 import com.tertiaryinfotech.tapcard.util.CardStore
 import com.tertiaryinfotech.tapcard.util.QrMode
@@ -28,6 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /** A simple alert payload surfaced by the UI. */
 data class AppAlert(val title: String, val message: String)
@@ -50,6 +57,17 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     private val store = CardStore(app)
     private val auth = AuthStore(app)
     private val settingsStore = SettingsStore(app)
+    private val appearanceStore = AppearanceStore(app)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** Light / Dark / System (Settings → Appearance). Per device, not synced. */
+    var appearance by mutableStateOf(appearanceStore.load())
+        private set
+
+    fun chooseAppearance(value: Appearance) {
+        appearance = value
+        appearanceStore.save(value)
+    }
 
     /**
      * Account preferences (country code, default QR). Cached locally and synced
@@ -161,23 +179,144 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     var isBooting by mutableStateOf(false)
         private set
 
-    init {
-        val t = token
-        if (t != null) enterAppWithSplash(t) else updateCards(store.allCards())
+    // ---- Biometric lock (Settings → Security) ----
+
+    /** Whether the app locks behind fingerprint / face unlock on this device. */
+    var biometricEnabled by mutableStateOf(auth.biometricEnabled)
+        private set
+
+    /** True while the signed-in app is hidden behind the unlock screen. */
+    var isLocked by mutableStateOf(auth.biometricEnabled && auth.token != null)
+        private set
+
+    private var backgroundedAt = 0L
+
+    /** Call only after a successful biometric prompt, so the lock can't be switched off by someone else. */
+    fun setBiometricLock(enabled: Boolean) {
+        auth.biometricEnabled = enabled
+        biometricEnabled = enabled
+        isLocked = false
     }
 
-    /** Show the splash while the initial card fetch validates the session. */
-    private fun enterAppWithSplash(token: String) {
+    fun unlock() {
+        isLocked = false
+    }
+
+    fun onAppBackgrounded() {
+        backgroundedAt = System.currentTimeMillis()
+    }
+
+    /**
+     * Lock again once the app has been away for [LOCK_GRACE_MS]. The short grace
+     * keeps the camera, photo picker and share sheet — which all leave the
+     * activity for a moment — from throwing up the unlock screen mid-task.
+     */
+    fun onAppForegrounded() {
+        val away = System.currentTimeMillis() - backgroundedAt
+        if (biometricEnabled && token != null && backgroundedAt != 0L && away >= LOCK_GRACE_MS) {
+            isLocked = true
+        }
+        backgroundedAt = 0L
+    }
+
+    // ---- Session expiry ----
+
+    /**
+     * A contact that was being saved when the session expired. Its form reopens
+     * after sign-in, so a scan or anything typed is never lost.
+     */
+    var pendingContact by mutableStateOf(
+        auth.pendingContact?.let { runCatching { json.decodeFromString<Contact>(it) }.getOrNull() },
+    )
+        private set
+
+    private fun stashPendingContact(contact: Contact?) {
+        pendingContact = contact
+        auth.pendingContact = contact?.let { json.encodeToString(it) }
+    }
+
+    /**
+     * The server answered 401: the 30-day token has expired or been revoked.
+     * End the session and return to sign-in with a plain explanation. Cards and
+     * settings already on screen stay cached; only the token goes.
+     */
+    private fun handleSessionExpired() {
+        if (token == null) return
+        auth.clearToken()
+        token = null
+        isLocked = false
+        isBooting = false
+        isSaving = false
+        isPublishing = false
+        shareCard = null
+        activeAlert = null
+        resetOtpFlow()
+        authStartInLogin = true
+        authLanding = false
+        authError = SESSION_EXPIRED_MESSAGE
+        showAuth = true
+    }
+
+    /** An alert for a failed call — silent when it failed because the session ended. */
+    private fun alertFailure(title: String, error: Throwable, fallback: String = "Please try again.") {
+        if (error is SessionExpiredException) return
+        activeAlert = AppAlert(title, error.message ?: fallback)
+    }
+
+    init {
+        TapcardApi.onSessionExpired = {
+            viewModelScope.launch(Dispatchers.Main.immediate) { handleSessionExpired() }
+        }
+        val t = token
+        if (t != null) enterAppWithSplash(t, renew = true) else updateCards(store.allCards())
+    }
+
+    override fun onCleared() {
+        TapcardApi.onSessionExpired = null
+        super.onCleared()
+    }
+
+    /**
+     * Show the splash while the initial card fetch validates the session. On a
+     * cold start ([renew]) the stored token is first swapped for a fresh one, so
+     * the session slides forward instead of dying 30 days after the last login.
+     */
+    private fun enterAppWithSplash(startToken: String, renew: Boolean = false) {
         isBooting = true
-        refreshSettings()
         viewModelScope.launch {
-            TapcardApi.fetchCards(token)
+            var active = startToken
+            if (renew) {
+                val renewed = try {
+                    TapcardApi.refreshToken(startToken)
+                } catch (_: SessionExpiredException) {
+                    return@launch // handleSessionExpired() already sent us to sign-in
+                }
+                if (renewed != null && token == startToken) {
+                    active = renewed.token
+                    auth.save(active, renewed.name ?: authUserName, renewed.email ?: authUserEmail)
+                    token = active
+                    renewed.name?.let { authUserName = it }
+                    renewed.email?.let { authUserEmail = it }
+                }
+            }
+            refreshSettings()
+            TapcardApi.fetchCards(active)
                 .onSuccess { updateCards(it) }
-                .onFailure { updateCards(store.allCards()) }
+                .onFailure { if (cards.isEmpty()) updateCards(store.allCards()) }
             // Floor the splash so a fast fetch doesn't flash the mark on/off.
             delay(BOOT_MIN_MS)
             isBooting = false
+            reopenPendingContact()
         }
+    }
+
+    /** After signing back in, reopen the contact that couldn't be saved. */
+    private fun reopenPendingContact() {
+        val pending = pendingContact ?: return
+        if (token == null) return
+        contactDraft = pending
+        contactRestored = true
+        screen = AppScreen.CONTACT_REVIEW
     }
 
     private fun reload() {
@@ -214,6 +353,10 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     fun setDefaultQrMode(mode: QrMode) =
         updateSettings(settings.copy(qrMode = mode.serverValue)) { TapcardApi.updateSettings(it, qrMode = mode.serverValue) }
 
+    /** Your own WhatsApp contact link ("https://wa.me/qr/…"), or "" to go back to the chat QR. */
+    fun setWhatsappQr(link: String) =
+        updateSettings(settings.copy(whatsappQr = link)) { TapcardApi.updateSettings(it, whatsappQr = link) }
+
     /** Optimistic: applies locally at once, then syncs; rolls back if the server refuses. */
     private fun updateSettings(next: UserSettings, push: suspend (String) -> Result<UserSettings>) {
         val previous = settings
@@ -224,7 +367,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                 .onSuccess(::applySettings)
                 .onFailure {
                     applySettings(previous)
-                    activeAlert = AppAlert("Couldn't save setting", it.message ?: "Please check your connection.")
+                    alertFailure("Couldn't save setting", it, "Please check your connection.")
                 }
         }
     }
@@ -233,8 +376,16 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
      * Changes a card's theme + accent straight from Settings, without opening the
      * editor. Signed in, the change syncs to the web card immediately.
      */
-    fun updateCardDesign(card: DigitalCard, theme: String, accentColor: Long) {
-        val updated = card.copy(theme = theme, accentColor = accentColor)
+    fun updateCardDesign(card: DigitalCard, theme: String, accentColor: Long) =
+        updateCardInPlace(card, card.copy(theme = theme, accentColor = accentColor), "Couldn't update design")
+
+    /**
+     * Saves a change to a card without opening the editor — a design tap in
+     * Settings, a LinkedIn profile or WhatsApp number added from the QR panel,
+     * or a custom banner removed. Applied at once, rolled back if the sync fails.
+     */
+    fun updateCardInPlace(card: DigitalCard, updated: DigitalCard, errorTitle: String = "Couldn't save your card") {
+        if (shareCard?.id == card.id) shareCard = updated
         updateCards(cards.map { if (it.id == card.id) updated else it })
         if (draft.id == card.id) draft = updated
         val t = token
@@ -247,7 +398,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                 .onFailure {
                     updateCards(cards.map { c -> if (c.id == card.id) card else c })
                     if (draft.id == card.id) draft = card
-                    activeAlert = AppAlert("Couldn't update design", it.message ?: "Please check your connection.")
+                    alertFailure(errorTitle, it, "Please check your connection.")
                 }
         }
     }
@@ -296,6 +447,12 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     private fun scanDestination(): AppScreen =
         if (scanIntent == ScanIntent.MY_CARD) AppScreen.REVIEW else AppScreen.CONTACT_REVIEW
 
+    /** Home's camera button, once you have a card: "whose card is this?" → the chosen scan. */
+    fun scanFor(intent: ScanIntent) {
+        scanIntent = intent
+        screen = AppScreen.SCAN
+    }
+
     fun startManualEntry() {
         draft = DigitalCard()
         screen = AppScreen.REVIEW
@@ -309,6 +466,25 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     /**
+     * The contact on the review form: pre-filled from a scan, blank for manual
+     * entry, or restored after the session expired mid-save. Always editable.
+     */
+    var contactDraft by mutableStateOf(Contact())
+
+    /** True when [contactDraft] came back from an interrupted save (shows a short note). */
+    var contactRestored by mutableStateOf(false)
+        private set
+
+    /** Leave the contact form without saving; a restored draft is dropped for good. */
+    fun discardContactDraft() {
+        val wasRestored = contactRestored
+        stashPendingContact(null)
+        contactRestored = false
+        contactDraft = Contact()
+        if (wasRestored) openContacts() else startScan()
+    }
+
+    /**
      * "Enter manually" from the scanner. Manual entry needs an editable form:
      *  • MY_CARD  → the card editor (build your own card)
      *  • CONTACT  → the contact-review screen in editable mode
@@ -320,6 +496,8 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             screen = AppScreen.REVIEW
         } else {
             contactManualEntry = true
+            contactRestored = false
+            contactDraft = Contact()
             screen = AppScreen.CONTACT_REVIEW
         }
     }
@@ -369,7 +547,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.createTask(t, title, type, dueAt)
                 .onSuccess { refreshPlanner() }
-                .onFailure { activeAlert = AppAlert("Couldn't add task", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't add task", it, "Please try again.") }
         }
     }
 
@@ -383,7 +561,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.updateTask(t, task.id, title, type, dueAt)
                 .onSuccess { refreshPlanner() }
-                .onFailure { activeAlert = AppAlert("Couldn't update task", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't update task", it, "Please try again.") }
         }
     }
 
@@ -414,7 +592,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.createAppointment(t, name, email, startAt, endAt, notes)
                 .onSuccess { refreshPlanner() }
-                .onFailure { activeAlert = AppAlert("Couldn't add", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't add", it, "Please try again.") }
         }
     }
 
@@ -427,7 +605,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.updateAppointment(t, appt.id, name, email, startAt, endAt, notes)
                 .onSuccess { refreshPlanner() }
-                .onFailure { activeAlert = AppAlert("Couldn't save", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't save", it, "Please try again.") }
         }
     }
 
@@ -474,7 +652,29 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.createContact(t, contact)
                 .onSuccess { refreshPeople() }
-                .onFailure { activeAlert = AppAlert("Couldn't save", it.message ?: "Please try again.") }
+                .onFailure {
+                    if (it is SessionExpiredException) stashPendingContact(contact)
+                    alertFailure("Couldn't save", it, "Please try again.")
+                }
+        }
+    }
+
+    /** Saves edits to an existing contact (synced to the web CRM). */
+    fun updateContact(contact: Contact) {
+        val t = token ?: return
+        if (contact.name.isBlank()) {
+            activeAlert = AppAlert("Name needed", "Add a name before saving this contact.")
+            return
+        }
+        viewModelScope.launch {
+            TapcardApi.updateContact(t, contact)
+                .onSuccess { saved ->
+                    contacts = contacts.map { if (it.id == saved.id) saved else it }
+                }
+                .onFailure {
+                    if (it is SessionExpiredException) stashPendingContact(contact)
+                    alertFailure("Couldn't save", it, "Please try again.")
+                }
         }
     }
 
@@ -483,7 +683,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.deleteContact(t, contact.id)
                 .onSuccess { refreshPeople() }
-                .onFailure { activeAlert = AppAlert("Couldn't delete", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't delete", it, "Please try again.") }
         }
     }
 
@@ -496,7 +696,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                     TapcardApi.deleteLead(t, lead.id)
                     refreshPeople()
                 }
-                .onFailure { activeAlert = AppAlert("Couldn't save", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't save", it, "Please try again.") }
         }
     }
 
@@ -505,7 +705,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.deleteLead(t, lead.id)
                 .onSuccess { refreshPeople() }
-                .onFailure { activeAlert = AppAlert("Couldn't dismiss", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't dismiss", it, "Please try again.") }
         }
     }
 
@@ -658,6 +858,11 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onAuthSuccess(result: AuthResult) {
+        // A new sign-in replaces any lock set up for the previous session.
+        auth.biometricEnabled = false
+        biometricEnabled = false
+        isLocked = false
+        activeAlert = null
         auth.save(result.token, result.name, result.email)
         token = result.token
         authUserName = result.name
@@ -672,6 +877,10 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logout() {
         auth.clear()
+        biometricEnabled = false
+        isLocked = false
+        pendingContact = null
+        contactRestored = false
         token = null
         authUserName = null
         authUserEmail = null
@@ -692,7 +901,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             TapcardApi.deleteAccount(authToken, email)
                 .onSuccess { logout() }
-                .onFailure { activeAlert = AppAlert("Couldn't delete account", it.message ?: "Please try again.") }
+                .onFailure { alertFailure("Couldn't delete account", it, "Please try again.") }
         }
     }
 
@@ -726,7 +935,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                     else -> draft.copy(bio = text)
                 }
             }.onFailure {
-                activeAlert = AppAlert("AI couldn't write that", it.message ?: "Please try again.")
+                alertFailure("AI couldn't write that", it, "Please try again.")
             }
         }
     }
@@ -746,6 +955,8 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             val enriched = enrichIfTapcardLink(card)
             isScanning = false
             draft = enriched
+            contactRestored = false
+            contactDraft = enriched.toContact()
             screen = scanDestination()
         }
     }
@@ -786,10 +997,14 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     parsed
                 }
+                contactRestored = false
+                contactDraft = draft.toContact()
                 screen = scanDestination()
             }.onFailure {
-                activeAlert = AppAlert("Scan failed", it.message ?: "Could not process the image.")
+                alertFailure("Scan failed", it, "Could not process the image.")
                 draft = DigitalCard()
+                contactRestored = false
+                contactDraft = Contact()
                 screen = scanDestination()
             }
         }
@@ -801,23 +1016,30 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             activeAlert = AppAlert("Sign in needed", "Sign in to save contacts to your account.")
             return
         }
-        if (contact.name.isBlank() && contact.company.isBlank() &&
-            contact.email.isBlank() && contact.phone.isBlank()
-        ) {
-            activeAlert = AppAlert("Nothing to save", "This scan didn't capture any usable details.")
+        if (contact.name.isBlank()) {
+            activeAlert = AppAlert("Name needed", "Add a name before saving this contact.")
             return
         }
+        if (isSaving) return
         isSaving = true
         viewModelScope.launch {
-            TapcardApi.createContact(t, contact)
+            // A restored draft of an existing contact is an edit, not a second copy.
+            val result = if (contact.id.isBlank()) TapcardApi.createContact(t, contact)
+            else TapcardApi.updateContact(t, contact)
+            result
                 .onSuccess {
                     isSaving = false
+                    stashPendingContact(null)
+                    contactRestored = false
+                    contactDraft = Contact()
                     refreshPeople()
                     screen = AppScreen.CONTACTS
                 }
                 .onFailure {
                     isSaving = false
-                    activeAlert = AppAlert("Couldn't save", it.message ?: "Please try again.")
+                    // Keep what was scanned or typed; the form reopens after sign-in.
+                    if (it is SessionExpiredException) stashPendingContact(contact)
+                    alertFailure("Couldn't save", it, "Please try again.")
                 }
         }
     }
@@ -857,10 +1079,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                 refreshFromServer()
                 screen = AppScreen.CARD
             }.onFailure {
-                activeAlert = AppAlert(
-                    "Couldn't save",
-                    it.message ?: "Please check your connection and try again.",
-                )
+                alertFailure("Couldn't save", it, "Please check your connection and try again.")
             }
         }
     }
@@ -880,7 +1099,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                     if (draft.id == card.id) screen = AppScreen.HOME
                 }
                 .onFailure {
-                    activeAlert = AppAlert("Couldn't delete", it.message ?: "Please try again.")
+                    alertFailure("Couldn't delete", it, "Please try again.")
                 }
         }
     }
@@ -909,10 +1128,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             result
                 .onSuccess { publishedUrl = it.url }
                 .onFailure {
-                    activeAlert = AppAlert(
-                        "Couldn't publish",
-                        it.message ?: "Please check your internet connection and try again.",
-                    )
+                    alertFailure("Couldn't publish", it, "Please check your internet connection and try again.")
                 }
         }
     }
@@ -924,5 +1140,8 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** Minimum time the boot splash stays up, so it never flashes on a fast path. */
         const val BOOT_MIN_MS = 800L
+
+        /** How long the app can be in the background before the biometric lock re-engages. */
+        const val LOCK_GRACE_MS = 60_000L
     }
 }

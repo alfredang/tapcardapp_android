@@ -57,6 +57,20 @@ object CardScanner {
         return cardFromBarcodes(barcodes)
     }
 
+    /** The raw text of every QR / barcode found in the image at [uri] (empty when there is none). */
+    suspend fun qrPayloads(context: Context, uri: Uri): List<String> =
+        suspendCancellableCoroutine { cont ->
+            val image = try {
+                InputImage.fromFilePath(context, uri)
+            } catch (e: Exception) {
+                cont.resumeWithException(e)
+                return@suspendCancellableCoroutine
+            }
+            barcodeScanner.process(image)
+                .addOnSuccessListener { codes -> cont.resume(codes.mapNotNull { it.rawValue }) }
+                .addOnFailureListener { cont.resumeWithException(it) }
+        }
+
     /**
      * Maps already-detected barcodes to a card — shared by still-image capture and
      * the live camera analyzer. Prefers structured contact info (vCard/MECARD QR),

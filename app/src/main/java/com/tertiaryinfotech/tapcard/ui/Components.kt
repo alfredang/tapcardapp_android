@@ -121,14 +121,18 @@ fun PrimaryButton(
     icon: ImageVector? = null,
     loading: Boolean = false,
     enabled: Boolean = true,
+    /** A card's picked colour scheme, when the button belongs to that card; null = brand gradient. */
+    accent: Color? = null,
     onClick: () -> Unit,
 ) {
-    val brush = Brush.linearGradient(listOf(BrandBlue, BrandBlueDeep))
+    val brush = if (accent != null) Brush.linearGradient(listOf(accent, accent))
+    else Brush.linearGradient(listOf(BrandBlue, BrandBlueDeep))
+    val glow = accent ?: BrandBlue
     Row(
         modifier
             .fillMaxWidth()
             .height(54.dp)
-            .shadow(if (enabled) 12.dp else 0.dp, RoundedCornerShape(Radius.md), spotColor = BrandBlue, ambientColor = BrandBlue)
+            .shadow(if (enabled) 12.dp else 0.dp, RoundedCornerShape(Radius.md), spotColor = glow, ambientColor = glow)
             .clip(RoundedCornerShape(Radius.md))
             .background(if (enabled) brush else Brush.linearGradient(listOf(Color(0xFFB9C2D6), Color(0xFFB9C2D6))))
             .tappable { if (enabled && !loading) onClick() },

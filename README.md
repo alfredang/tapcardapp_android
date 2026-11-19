@@ -48,14 +48,17 @@ business-card platform, built with Jetpack Compose and Material 3.
 - 📷 **On-device card scanning** — Google ML Kit text recognition, no network and no API keys
 - 🧠 **Automatic field detection** — name, job title, company, phone, email, website, address
 - ✏️ **Review & edit** — fix anything before you save; nothing is locked in
-- 🔳 **Smart QR code** — switch between **WhatsApp** (scanning opens a chat with you, your card underneath), **LinkedIn**, your **card link**, or an offline **vCard**; pick the default in Settings
+- 🔳 **Smart QR code** — switch between **WhatsApp** (scanning opens a chat with you, pre-filled with *"Hi Alfred, I have added your contact to my WhatsApp."* — or, with your own WhatsApp QR added in Settings, saves you as a WhatsApp contact), **LinkedIn**, your **card link**, or an offline **vCard**; pick the default in Settings
+- 🪪 **Scan other people's cards into Contacts** — the camera button asks whose card it is; someone else's opens a pre-filled contact to check, correct and save, synced with the web CRM. Contacts has its own scan button, and saved contacts can be edited
 - 🌏 **Country code** — local numbers like `9698 3731` get your dialling code, so WhatsApp and calls connect instead of failing with "invalid number"
-- 🎨 **20 card designs** — choose a style and accent colour straight from Settings with a live preview; "Auto" matches the design
+- 🎨 **20 card designs** — choose a style and colour scheme straight from Settings with a live preview; a picked colour also restyles the card's icons and Share button, "Auto" matches the design
 - 👤 **One-tap contact export** — add the card straight to your address book as a vCard
 - ⚡ **Quick actions** — call, WhatsApp, email, or open the website right from the card
 - 🗂️ **My Cards** — every card you create, stored privately on your device
 - ⌨️ **Add by hand** — no card? Type the details in and still get a QR
-- 🌗 **Material 3 design** with automatic light & dark mode
+- 🌗 **Light, dark or system theme** — Settings → Appearance; follows the phone by default
+- 🔐 **Biometric lock** — optionally unlock Tapcard with your fingerprint or face
+- 🔁 **Stays signed in** — the session renews each time you open the app; if it does expire you are asked to sign in again and nothing you were saving is lost
 - ☁️ **Synced with the web** — sign in and your cards, contacts and Settings (country code, default QR, design) stay in sync with [tapcard.tertiaryinfotech.com](https://tapcard.tertiaryinfotech.com)
 - 🔒 **On-device scanning** — card photos are read on the phone; works offline without an account
 

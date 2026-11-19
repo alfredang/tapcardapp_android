@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tertiaryinfotech.tapcard.model.AppScreen
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
-import com.tertiaryinfotech.tapcard.ui.theme.BrandBlueTint
 import com.tertiaryinfotech.tapcard.vm.CardViewModel
 
 // Screens that show the persistent bottom bar. Scan is full-screen (its own
@@ -95,7 +94,12 @@ fun RootScreen(vm: CardViewModel) {
     }
 
     vm.shareCard?.let { card ->
-        ShareSheet(card = card, settings = vm.settings, onDismiss = vm::dismissShare)
+        ShareSheet(
+            card = card,
+            settings = vm.settings,
+            onSaveCard = { vm.updateCardInPlace(card, it) },
+            onDismiss = vm::dismissShare,
+        )
     }
 
     vm.activeAlert?.let { alert ->
@@ -139,7 +143,7 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
         colors = NavigationBarItemDefaults.colors(
             selectedIconColor = BrandBlue,
             selectedTextColor = BrandBlue,
-            indicatorColor = BrandBlueTint,
+            indicatorColor = BrandBlue.copy(alpha = 0.16f),
             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
         ),

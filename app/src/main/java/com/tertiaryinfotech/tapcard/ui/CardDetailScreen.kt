@@ -61,7 +61,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tertiaryinfotech.tapcard.model.ACCENT_AUTO
 import com.tertiaryinfotech.tapcard.model.DigitalCard
+import com.tertiaryinfotech.tapcard.model.UserSettings
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.ui.theme.DisplayFontFamily
 import com.tertiaryinfotech.tapcard.util.CardLinks
@@ -120,15 +122,15 @@ fun CardDetailScreen(vm: CardViewModel) {
             Spacer(Modifier.height(18.dp))
 
             // QR first: showing your phone to be scanned is the main in-person flow.
-            QrPanel(card, vm.settings.defaultQrMode, vm.settings.countryCode)
+            QrPanel(card, vm.settings) { vm.updateCardInPlace(card, it) }
             Spacer(Modifier.height(14.dp))
 
-            PrimaryButton("Share card", icon = Icons.Filled.Share) { vm.openShare(card) }
+            PrimaryButton("Share card", icon = Icons.Filled.Share, accent = pickedAccent(card)) { vm.openShare(card) }
             Spacer(Modifier.height(20.dp))
 
             SectionLabel("Contact")
             Spacer(Modifier.height(6.dp))
-            ContactActions(card, vm.settings.countryCode)
+            ContactActions(card, vm.settings.countryCode, pickedAccent(card))
 
             if (card.bio.isNotBlank() || card.about.isNotBlank()) {
                 Spacer(Modifier.height(20.dp))
@@ -177,7 +179,12 @@ fun CardDetailScreen(vm: CardViewModel) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete card?") },
-            text = { Text("This removes “${card.displayName}” from this device.") },
+            text = {
+                Text(
+                    if (card.slug.isNotBlank()) "The public link for “${card.displayName}” stops working immediately. This can't be undone."
+                    else "This removes “${card.displayName}” from this device.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -195,10 +202,11 @@ fun CardDetailScreen(vm: CardViewModel) {
  * card link and the offline vCard for this one share.
  */
 @Composable
-private fun QrPanel(card: DigitalCard, defaultMode: QrMode, countryCode: String) {
-    val modes = remember(card, countryCode) { CardLinks.availableModes(card, countryCode) }
-    var mode by remember(card, defaultMode, countryCode) {
-        mutableStateOf(CardLinks.resolveMode(card, defaultMode, countryCode))
+private fun QrPanel(card: DigitalCard, settings: UserSettings, onSaveCard: (DigitalCard) -> Unit) {
+    val countryCode = settings.countryCode
+    val modes = remember(card.id, card.slug) { CardLinks.availableModes(card) }
+    var mode by remember(card.id, settings.qrMode) {
+        mutableStateOf(CardLinks.resolveMode(card, settings.defaultQrMode, countryCode, settings.whatsappQr))
     }
     Column(
         Modifier
@@ -211,14 +219,18 @@ private fun QrPanel(card: DigitalCard, defaultMode: QrMode, countryCode: String)
     ) {
         QrModePicker(modes, mode, { mode = it }, Modifier.fillMaxWidth())
         if (modes.size > 1) Spacer(Modifier.height(16.dp))
-        CardQrImage(card, mode, countryCode, size = 200.dp)
-        Spacer(Modifier.height(12.dp))
-        QrCaption(card, mode, countryCode)
+        if (CardLinks.qrUrl(card, mode, countryCode, settings.whatsappQr) == null) {
+            QrMissingDetail(card, mode, countryCode, onSaveCard)
+        } else {
+            CardQrImage(card, mode, settings, size = 200.dp)
+            Spacer(Modifier.height(12.dp))
+            QrCaption(card, mode, settings)
+        }
     }
 }
 
 @Composable
-private fun ContactActions(card: DigitalCard, countryCode: String) {
+private fun ContactActions(card: DigitalCard, countryCode: String, accent: Color?) {
     val context = LocalContext.current
     Row(
         Modifier
@@ -227,7 +239,7 @@ private fun ContactActions(card: DigitalCard, countryCode: String) {
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (card.phone.isNotBlank()) {
-            ContactCircle("Call", Icons.Filled.Call) {
+            ContactCircle("Call", Icons.Filled.Call, accent) {
                 context.launchSafely(
                     Intent(Intent.ACTION_DIAL, Uri.parse("tel:${PhoneNumber.international(card.phone, countryCode)}")),
                     "No phone app available",
@@ -235,12 +247,12 @@ private fun ContactActions(card: DigitalCard, countryCode: String) {
             }
         }
         CardLinks.whatsappChat(card, countryCode)?.let { chat ->
-            ContactCircle("WhatsApp", Icons.AutoMirrored.Filled.Chat) {
+            ContactCircle("WhatsApp", Icons.AutoMirrored.Filled.Chat, accent) {
                 context.launchSafely(Intent(Intent.ACTION_VIEW, Uri.parse(chat)), "WhatsApp isn't installed")
             }
         }
         if (card.email.isNotBlank()) {
-            ContactCircle("Email", Icons.Filled.Email) {
+            ContactCircle("Email", Icons.Filled.Email, accent) {
                 context.launchSafely(
                     Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${card.email}")),
                     "No email app available",
@@ -248,7 +260,7 @@ private fun ContactActions(card: DigitalCard, countryCode: String) {
             }
         }
         if (card.website.isNotBlank()) {
-            ContactCircle("Website", Icons.Filled.Language) {
+            ContactCircle("Website", Icons.Filled.Language, accent) {
                 val url = if (card.website.startsWith("http")) card.website else "https://${card.website}"
                 context.launchSafely(
                     Intent(Intent.ACTION_VIEW, Uri.parse(url)),
@@ -256,7 +268,7 @@ private fun ContactActions(card: DigitalCard, countryCode: String) {
                 )
             }
         }
-        ContactCircle("Save", Icons.Filled.PersonAdd) {
+        ContactCircle("Save", Icons.Filled.PersonAdd, accent) {
             VCard.addToContacts(context, card)
         }
     }
@@ -264,7 +276,9 @@ private fun ContactActions(card: DigitalCard, countryCode: String) {
 
 /** A circular icon button with a label — the polished "contact actions" pattern. */
 @Composable
-private fun ContactCircle(label: String, icon: ImageVector, onClick: () -> Unit) {
+private fun ContactCircle(label: String, icon: ImageVector, accent: Color?, onClick: () -> Unit) {
+    // A colour scheme picked for the card restyles its icons too; "match design" keeps them neutral.
+    val tint = accent ?: MaterialTheme.colorScheme.onSurface
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.tappable(onClick),
@@ -273,11 +287,11 @@ private fun ContactCircle(label: String, icon: ImageVector, onClick: () -> Unit)
             Modifier
                 .size(58.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), CircleShape),
+                .background(accent?.copy(alpha = 0.12f) ?: MaterialTheme.colorScheme.surface)
+                .border(1.dp, accent?.copy(alpha = 0.35f) ?: MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(23.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(23.dp))
         }
         Spacer(Modifier.height(7.dp))
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
@@ -352,3 +366,7 @@ private fun PublishedDialog(url: String, onDismiss: () -> Unit) {
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
 }
+
+/** The colour scheme the owner picked for this card, or null when it follows the design. */
+private fun pickedAccent(card: DigitalCard): Color? =
+    if (card.accentColor == ACCENT_AUTO) null else Color(card.accentColor)

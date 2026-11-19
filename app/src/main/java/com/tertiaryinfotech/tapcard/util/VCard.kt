@@ -54,7 +54,7 @@ object VCard {
         qrBitmap(build(card), size, branded)
 
     /** QR bitmap for any payload — a card link, a LinkedIn URL or vCard text. */
-    fun qrBitmap(text: String, size: Int = 720, branded: Boolean = true): Bitmap {
+    fun qrBitmap(text: String, size: Int = 720, branded: Boolean = true, whatsapp: Boolean = false): Bitmap {
         val hints = mapOf(
             EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.H,
             EncodeHintType.MARGIN to 1,
@@ -71,8 +71,52 @@ object VCard {
                 bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
             }
         }
-        if (branded) drawBrandMark(bmp, size)
+        if (whatsapp) drawWhatsAppMark(bmp, size) else if (branded) drawBrandMark(bmp, size)
         return bmp
+    }
+
+    /**
+     * WhatsApp's in-QR mark — an outlined speech bubble with a handset, black on
+     * a white disc — so the WhatsApp QR looks like the code WhatsApp itself shows.
+     */
+    private fun drawWhatsAppMark(bmp: Bitmap, size: Int) {
+        val canvas = Canvas(bmp)
+        val c = size / 2f
+        val s = size * 0.24f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        canvas.drawCircle(c, c, s / 2, paint)
+
+        // Bubble: a ring with a small tail at the lower left.
+        val r = s * 0.33f
+        val stroke = s * 0.075f
+        paint.color = Color.BLACK
+        val tail = android.graphics.Path().apply {
+            moveTo(c - r * 0.95f, c + r * 0.35f)
+            lineTo(c - r * 1.18f, c + r * 1.18f)
+            lineTo(c - r * 0.35f, c + r * 0.95f)
+            close()
+        }
+        canvas.drawPath(tail, paint)
+        canvas.drawCircle(c, c, r + stroke / 2, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(c, c, r - stroke / 2, paint)
+
+        // Handset: a curved bar with an earpiece and a mouthpiece.
+        paint.color = Color.BLACK
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = s * 0.085f
+        paint.strokeCap = Paint.Cap.ROUND
+        val h = r * 0.52f
+        val cx = c + h * 0.3f
+        val cy = c - h * 0.3f
+        val rad = h * 1.05f
+        canvas.drawArc(RectF(cx - rad, cy - rad, cx + rad, cy + rad), 100f, 70f, false, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(c + h * 0.11f, c + h * 0.73f, s * 0.065f, paint)
+        canvas.drawCircle(c - h * 0.73f, c - h * 0.12f, s * 0.065f, paint)
     }
 
     /** Plain white square, used as a safe fallback when QR encoding fails. */
@@ -113,10 +157,11 @@ object VCard {
         card: DigitalCard,
         payload: String = build(card),
         caption: String = "Scan to save my contact.",
+        whatsapp: Boolean = false,
     ) {
         val dir = File(context.cacheDir, "share").apply { mkdirs() }
         val file = File(dir, "tapcard-qr-${card.id}.png")
-        FileOutputStream(file).use { qrBitmap(payload).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        FileOutputStream(file).use { qrBitmap(payload, whatsapp = whatsapp).compress(Bitmap.CompressFormat.PNG, 100, it) }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"

@@ -15,6 +15,12 @@ data class UserSettings(
     val countryCode: String = PhoneNumber.DEFAULT_COUNTRY_CODE,
     /** What the card's QR opens by default: WHATSAPP | LINKEDIN | CARD. */
     val qrMode: String = QrMode.WHATSAPP.serverValue,
+    /**
+     * Your own WhatsApp contact link ("https://wa.me/qr/…"), copied from
+     * WhatsApp → QR code; "" when unset. When set, the WhatsApp QR is the same
+     * code WhatsApp shows: scanning adds you as a contact.
+     */
+    val whatsappQr: String = "",
 ) {
     val defaultQrMode: QrMode get() = QrMode.fromServer(qrMode)
 }

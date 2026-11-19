@@ -32,10 +32,14 @@ val LightOnSurfaceVariant = Color(0xFF645C7A) // muted violet-grey
 val LightOutline = Color(0xFFE6E0F2)          // soft violet border
 
 // ─── Dark scheme ─────────────────────────────────────────────────────────────
-// Retained for completeness; the app is pinned to light per product decision.
-val DarkBackground = Color(0xFF0D0916)
-val DarkSurface = Color(0xFF16101F)
-val DarkSurfaceVariant = Color(0xFF221A2E)
-val DarkOnSurface = Color(0xFFF3F0FA)
-val DarkOnSurfaceVariant = Color(0xFFAEA4C2)
-val DarkOutline = Color(0xFF322943)
+// The web's `.dark` palette (globals.css), as sRGB hex of its HSL channels.
+val DarkBackground = Color(0xFF0D0916)       // --background 258 44% 6%
+val DarkSurface = Color(0xFF130E20)          // --surface 258 38% 9%
+val DarkSurfaceVariant = Color(0xFF1D162C)   // --surface-2 258 34% 13%
+val DarkMuted = Color(0xFF251F33)            // --muted 258 24% 16%
+val DarkOnSurface = Color(0xFFF9F8FC)        // --foreground 264 40% 98%
+val DarkOnSurfaceVariant = Color(0xFFA8A0BA) // --muted-foreground 258 16% 68%
+val DarkOutline = Color(0xFF2E2640)          // --border 258 26% 20%
+val DarkPrimary = Color(0xFF886CF9)          // --primary 252 92% 70%
+val DarkCoral = Color(0xFFF77864)            // --accent 8 90% 68%
+val DarkTeal = Color(0xFF23C7B2)             // --highlight 172 70% 46%
