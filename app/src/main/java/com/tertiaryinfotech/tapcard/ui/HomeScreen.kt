@@ -65,6 +65,29 @@ import androidx.compose.material3.TextButton
 import com.tertiaryinfotech.tapcard.vm.ScanIntent
 import com.tertiaryinfotech.tapcard.vm.CardViewModel
 import kotlin.math.absoluteValue
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.material.icons.filled.AccountBox
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalContext
+import com.tertiaryinfotech.tapcard.model.DigitalCard
+import com.tertiaryinfotech.tapcard.util.CardImages
+import com.tertiaryinfotech.tapcard.util.launchSafely
+import com.tertiaryinfotech.tapcard.vm.AppAlert
+import com.tertiaryinfotech.tapcard.vm.LinkedInPhotoResult
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,6 +137,7 @@ fun HomeScreen(vm: CardViewModel) {
                                 )
                             }
                         }
+                        SettingsGear(vm)
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
@@ -157,6 +181,16 @@ private fun CardHero(vm: CardViewModel, padding: PaddingValues) {
     val cards = vm.cards
     val pagerState = rememberPagerState(pageCount = { cards.size })
 
+    // Your card: WhatsApp defaults to the mobile (once), and a card with no
+    // photo gets the LinkedIn one when it can (quietly, at most once a day).
+    val primary = cards.firstOrNull()
+    LaunchedEffect(primary?.id, primary?.createdAtEpoch) {
+        primary?.let {
+            vm.fillWhatsAppIfMissing(it)
+            vm.importLinkedInPhotoIfMissing(it)
+        }
+    }
+
     // Entrance animation.
     var appear by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { appear = true }
@@ -180,17 +214,23 @@ private fun CardHero(vm: CardViewModel, padding: PaddingValues) {
         ) { page ->
             val offset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue
             val t = 1f - offset.coerceIn(0f, 1f)
-            CardFace(
-                cards[page],
-                modifier = Modifier
-                    .graphicsLayer {
-                        val s = lerp(0.88f, 1f, t)
-                        scaleX = s
-                        scaleY = s
-                        alpha = lerp(0.55f, 1f, t)
-                    }
-                    .tappable { vm.openCard(cards[page]) },
-            )
+            Box(
+                Modifier.graphicsLayer {
+                    val s = lerp(0.88f, 1f, t)
+                    scaleX = s
+                    scaleY = s
+                    alpha = lerp(0.55f, 1f, t)
+                },
+            ) {
+                CardFace(cards[page], modifier = Modifier.tappable { vm.openCard(cards[page]) })
+                ProfilePhotoButton(
+                    vm,
+                    cards[page],
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp),
+                )
+            }
         }
 
         if (cards.size > 1) {
@@ -332,4 +372,166 @@ private fun EmptyHome(
         Spacer(Modifier.height(12.dp))
         OutlinedActionButton("Add manually", Icons.Filled.Add, onClick = onManual)
     }
+}
+
+/**
+ * The camera button on your card: put a profile photo on it — your LinkedIn
+ * photo (signing in to LinkedIn in the app when needed), one from the phone,
+ * or one from a link — or remove it. Saved like any card edit (only the photo).
+ */
+@Composable
+private fun ProfilePhotoButton(vm: CardViewModel, card: DigitalCard, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var pasting by remember { mutableStateOf(false) }
+    var notAvailable by remember { mutableStateOf(false) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val dataUrl = CardImages.uriToDataUrl(context, uri, maxDim = 720)
+            busy = false
+            if (dataUrl != null) vm.setProfilePhoto(card, dataUrl)
+            else vm.activeAlert = AppAlert("Couldn't use that photo", "Try a different image.")
+        }
+    }
+    fun choosePhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    Box(modifier) {
+        Box(
+            Modifier
+                .size(38.dp)
+                .shadow(6.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.55f))
+                .tappable { if (!busy) menu = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+            } else {
+                Icon(Icons.Filled.PhotoCamera, contentDescription = "Profile photo", tint = Color.White, modifier = Modifier.size(19.dp))
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (vm.isAuthenticated && card.createdAtEpoch != 0L) {
+                DropdownMenuItem(
+                    text = { Text("Use my LinkedIn photo") },
+                    leadingIcon = { Icon(Icons.Filled.AccountBox, contentDescription = null) },
+                    onClick = {
+                        menu = false
+                        busy = true
+                        vm.importLinkedInPhoto(card) { result ->
+                            busy = false
+                            when (result) {
+                                LinkedInPhotoResult.Imported -> Unit
+                                is LinkedInPhotoResult.SignIn -> {
+                                    vm.beginLinkedInSignIn()
+                                    openCustomTab(context, result.url)
+                                }
+                                LinkedInPhotoResult.NotAvailable -> notAvailable = true
+                                is LinkedInPhotoResult.Failed ->
+                                    vm.activeAlert = AppAlert("Couldn't get your LinkedIn photo", result.message)
+                            }
+                        }
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Choose photo") },
+                leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null) },
+                onClick = {
+                    menu = false
+                    choosePhoto()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Paste image URL") },
+                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                onClick = {
+                    menu = false
+                    pasting = true
+                },
+            )
+            if (card.profilePhoto.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text("Remove photo", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        menu = false
+                        vm.setProfilePhoto(card, "")
+                    },
+                )
+            }
+        }
+    }
+
+    if (pasting) {
+        var link by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pasting = false },
+            title = { Text("Paste image URL") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Copy an image address from the web (or a photo you've uploaded somewhere public) and paste it here.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = link,
+                        onValueChange = { link = it.trim() },
+                        placeholder = { Text("https://…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = link.startsWith("http"),
+                    onClick = {
+                        pasting = false
+                        busy = true
+                        val url = link
+                        scope.launch {
+                            val dataUrl = CardImages.urlToDataUrl(context, url)
+                            busy = false
+                            if (dataUrl != null) vm.setProfilePhoto(card, dataUrl)
+                            else vm.activeAlert = AppAlert(
+                                "That link isn't an image",
+                                "Copy the image address itself (it usually ends in .jpg or .png) and try again.",
+                            )
+                        }
+                    },
+                ) { Text("Use photo") }
+            },
+            dismissButton = { TextButton(onClick = { pasting = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (notAvailable) {
+        AlertDialog(
+            onDismissRequest = { notAvailable = false },
+            title = { Text("LinkedIn photo") },
+            text = { Text("LinkedIn photos aren't available yet. Choose a photo instead.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    notAvailable = false
+                    choosePhoto()
+                }) { Text("Choose photo") }
+            },
+            dismissButton = { TextButton(onClick = { notAvailable = false }) { Text("Not now") } },
+        )
+    }
+}
+
+/** LinkedIn's sign-in in a Custom Tab; it comes back to the app via tapcard://linkedin. */
+private fun openCustomTab(context: android.content.Context, url: String) {
+    val uri = Uri.parse(url)
+    runCatching { CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri) }
+        .onFailure { context.launchSafely(Intent(Intent.ACTION_VIEW, uri), "No browser available") }
 }

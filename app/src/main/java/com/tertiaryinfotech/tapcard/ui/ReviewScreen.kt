@@ -251,14 +251,52 @@ internal fun ThemePicker(selected: String, onSelect: (String) -> Unit) {
 /** Every design at once, wrapped into rows — used where there's room (Settings → Card design). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ThemeGrid(selected: String, onSelect: (String) -> Unit) {
+internal fun ThemeGrid(
+    selected: String,
+    /** The card's own banner, when it has one: shown first as the selected "Custom" tile. */
+    customBanner: String? = null,
+    onSelect: (String) -> Unit,
+) {
+    val hasCustom = !customBanner.isNullOrBlank()
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(12.dp),
         maxItemsInEachRow = 4,
     ) {
-        CardThemes.forEach { theme -> ThemeSwatch(theme, theme.key == selected) { onSelect(theme.key) } }
+        if (hasCustom) CustomSwatch(customBanner.orEmpty())
+        CardThemes.forEach { theme ->
+            ThemeSwatch(theme, !hasCustom && theme.key == selected) { onSelect(theme.key) }
+        }
+    }
+}
+
+/** The card's own banner as a design tile: always selected while it's on the card. */
+@Composable
+private fun CustomSwatch(banner: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .size(width = 60.dp, height = 44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(3.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            coil.compose.AsyncImage(
+                model = com.tertiaryinfotech.tapcard.util.CardImages.model(banner),
+                contentDescription = "Your banner",
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+            Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Custom",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

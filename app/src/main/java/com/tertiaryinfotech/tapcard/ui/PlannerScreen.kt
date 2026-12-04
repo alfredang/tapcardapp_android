@@ -120,7 +120,8 @@ private fun typeColor(type: String): Color = when (type) {
 @Composable
 fun PlannerScreen(vm: CardViewModel) {
     if (!vm.isAuthenticated) {
-        Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp, vertical = 20.dp)) {
+            TabHeader(vm, "Planner")
             SignedOutState(
                 icon = Icons.Filled.EventNote,
                 title = "Plan your follow-ups",
@@ -157,7 +158,7 @@ fun PlannerScreen(vm: CardViewModel) {
             // Pinned header: title + month calendar stay put while the day's list scrolls.
             Column(Modifier.padding(horizontal = 20.dp)) {
                 Spacer(Modifier.height(20.dp))
-                ScreenTitle("Planner", "Your day at a glance — synced everywhere")
+                TabHeader(vm, "Planner", "Your day at a glance — synced everywhere")
                 Spacer(Modifier.height(16.dp))
                 MonthCalendar(
                     month = currentMonth,

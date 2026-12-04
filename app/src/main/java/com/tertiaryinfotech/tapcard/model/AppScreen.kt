@@ -5,10 +5,11 @@ enum class AppScreen {
     HOME,       // "My Cards" list
     SCAN,       // Camera + OCR capture
     REVIEW,     // Confirm / edit the parsed fields (building YOUR card)
-    CONTACT_REVIEW, // Confirm / edit a scanned person before saving to Contacts
+    CONTACT_REVIEW, // The contact form: a scan to check, a new contact, or an edit
     CARD,       // The finished digital card with QR
     CONTACTS,   // Captured leads + saved contacts (people you meet)
     PLANNER,    // Tasks + appointments (the CRM planner)
     ANALYTICS,  // Card performance (views, taps, leads)
-    SETTINGS,   // Account, sign in/out, app info
+    SETTINGS,   // Account, card design, security (the gear at the top of every tab)
+    ABOUT,      // What Tapcard is, version, links, feedback
 }

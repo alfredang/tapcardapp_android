@@ -50,6 +50,54 @@ object CardImages {
         return value
     }
 
+    /**
+     * The image at [uri] as JPEG bytes, its long side at most [maxDim] px — how a
+     * scanned business card is kept and uploaded (sharp enough to read, a few
+     * hundred KB). Stays under [maxBytes] by lowering the quality if needed.
+     */
+    suspend fun jpegBytes(
+        context: Context,
+        uri: Uri,
+        maxDim: Int = 1600,
+        quality: Int = 80,
+        maxBytes: Int = 4 * 1024 * 1024,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val bitmap = decodeScaled(context, uri, maxDim) ?: return@withContext null
+        var q = quality
+        var bytes: ByteArray
+        do {
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+            bytes = out.toByteArray()
+            q -= 15
+        } while (bytes.size > maxBytes && q > 20)
+        bitmap.recycle()
+        bytes
+    }
+
+    /** Downloads an image from a pasted link and returns it as a data URL; null when it isn't an image. */
+    suspend fun urlToDataUrl(context: Context, link: String, maxDim: Int = 720): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = java.net.URL(link).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 20_000
+            conn.instanceFollowRedirects = true
+            val bytes = try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+            val file = java.io.File(context.cacheDir, "pasted-${System.nanoTime()}")
+            file.writeBytes(bytes)
+            try {
+                uriToDataUrl(context, Uri.fromFile(file), maxDim)
+            } finally {
+                file.delete()
+            }
+        }.getOrNull()
+    }
+
     private fun decodeScaled(context: Context, uri: Uri, maxDim: Int): Bitmap? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)

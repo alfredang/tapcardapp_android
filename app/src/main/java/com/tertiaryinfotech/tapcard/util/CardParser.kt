@@ -11,7 +11,8 @@ import com.tertiaryinfotech.tapcard.model.DigitalCard
 object CardParser {
 
     private val emailRegex = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
-    private val urlRegex = Regex("""(https?://)?(www\.)?[A-Za-z0-9\-]+\.[A-Za-z]{2,}(/\S*)?""")
+    // Several labels allowed, so "abc.com.sg" is read whole.
+    private val urlRegex = Regex("""(https?://)?(www\.)?[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}(/\S*)?""")
     // 7+ digits allowing spaces, dashes, dots, parens and a leading +.
     private val phoneRegex = Regex("""\+?\(?\d[\d\s().\-]{6,}\d""")
 
@@ -40,18 +41,20 @@ object CardParser {
         val leftovers = mutableListOf<String>()
 
         for (line in lines) {
-            val lower = line.lowercase()
             val emailMatch = emailRegex.find(line)
             val phoneMatch = phoneRegex.find(line)
+            val websiteMatch = if (website.isBlank() && !line.contains("@")) {
+                urlRegex.findAll(line).map { it.value }.firstOrNull(::isLikelyWebsite)
+            } else {
+                null
+            }
             when {
                 email.isBlank() && emailMatch != null -> email = emailMatch.value
+                // A website needs http, www. or a real domain ending, so a degree
+                // or abbreviation ("Grad.Dip", "B.Sc", "Pte.Ltd") isn't one.
+                websiteMatch != null -> website = websiteMatch
                 phone.isBlank() && phoneMatch != null && !line.contains("@") &&
                     phoneMatch.value.count { it.isDigit() } in 7..15 -> phone = phoneMatch.value.trim()
-                website.isBlank() && urlRegex.matches(line) && !line.contains("@") &&
-                    (lower.startsWith("www") || lower.startsWith("http") ||
-                        lower.endsWith(".com") || lower.endsWith(".io") ||
-                        lower.endsWith(".net") || lower.endsWith(".org") ||
-                        lower.contains(".com/")) -> website = line
                 else -> leftovers.add(line)
             }
         }
@@ -122,4 +125,29 @@ object CardParser {
         val letters = line.count { it.isLetter() }
         return letters >= line.length * 0.6
     }
+
+    /**
+     * True for "www.x.y", "https://…" or a host ending in a known domain.
+     * (Port of the iOS ContactParser.isLikelyWebsite.)
+     */
+    fun isLikelyWebsite(raw: String): Boolean {
+        val s = raw.trim().lowercase()
+        if (!s.contains(".") || s.contains("@") || s.contains(" ")) return false
+        if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("www.")) return true
+        val host = s.split("/").firstOrNull() ?: s
+        val tld = host.split(".").lastOrNull() ?: return false
+        return tld in knownTlds
+    }
+
+    /**
+     * Common domain endings. Anything else needs "http" or "www." to count as a
+     * website, so "Grad.Dip", "B.Sc" or "Pte.Ltd" on a card don't.
+     */
+    private val knownTlds = setOf(
+        "com", "net", "org", "edu", "gov", "mil", "int", "info", "biz", "io", "ai", "co",
+        "app", "dev", "tech", "online", "site", "xyz", "me", "tv", "asia", "global", "group",
+        "pro", "academy", "agency", "consulting", "solutions", "studio", "design", "cloud",
+        "sg", "my", "vn", "id", "th", "ph", "hk", "tw", "cn", "jp", "kr", "in", "au", "nz",
+        "uk", "us", "ca", "de", "fr", "nl", "ch", "ae", "sa", "qa", "gh", "ng", "ke", "za",
+    )
 }

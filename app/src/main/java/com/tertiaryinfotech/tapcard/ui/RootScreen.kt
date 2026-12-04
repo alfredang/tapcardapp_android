@@ -11,11 +11,11 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,12 +34,13 @@ import androidx.compose.ui.unit.sp
 import com.tertiaryinfotech.tapcard.model.AppScreen
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.vm.CardViewModel
+import com.tertiaryinfotech.tapcard.vm.TabScreens
 
-// Screens that show the persistent bottom bar. Scan is full-screen (its own
-// controls) and Insights now lives under Settings, so neither shows the bar.
-private val TabRoots = setOf(
-    AppScreen.HOME, AppScreen.PLANNER, AppScreen.CONTACTS, AppScreen.SETTINGS,
-)
+// Screens that show the persistent bottom bar: Cards, Contacts, Planner,
+// Analytics and About (as on iOS). Scanning is full-screen (its own controls),
+// reached from the camera buttons on Cards and Contacts; Settings opens from the
+// gear at the top of every tab.
+private val TabRoots = TabScreens
 
 /**
  * Top-level shell. A persistent bottom tab bar (Blinq-style) is shown on the tab
@@ -48,8 +49,10 @@ private val TabRoots = setOf(
  */
 @Composable
 fun RootScreen(vm: CardViewModel) {
-    if (vm.screen != AppScreen.HOME) {
-        BackHandler { vm.goHome() }
+    when (vm.screen) {
+        AppScreen.HOME -> Unit
+        AppScreen.SETTINGS -> BackHandler { vm.closeSettings() }
+        else -> BackHandler { vm.goHome() }
     }
 
     val showBar = vm.screen in TabRoots
@@ -89,6 +92,7 @@ fun RootScreen(vm: CardViewModel) {
                 AppScreen.PLANNER -> PlannerScreen(vm)
                 AppScreen.ANALYTICS -> AnalyticsScreen(vm)
                 AppScreen.SETTINGS -> SettingsScreen(vm)
+                AppScreen.ABOUT -> AboutScreen(vm)
             }
         }
     }
@@ -118,11 +122,11 @@ private fun TapBottomBar(vm: CardViewModel) {
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
     ) {
-        TabItem(vm, AppScreen.HOME, "My Card", Icons.Filled.CreditCard) { vm.goHome() }
-        TabItem(vm, AppScreen.SCAN, "Scan", Icons.Filled.QrCodeScanner) { vm.startScan() }
-        TabItem(vm, AppScreen.PLANNER, "Planner", Icons.Filled.EventNote) { vm.openPlanner() }
+        TabItem(vm, AppScreen.HOME, "Cards", Icons.Filled.CreditCard) { vm.goHome() }
         TabItem(vm, AppScreen.CONTACTS, "Contacts", Icons.Filled.Groups) { vm.openContacts() }
-        TabItem(vm, AppScreen.SETTINGS, "Settings", Icons.Filled.Person) { vm.openSettings() }
+        TabItem(vm, AppScreen.PLANNER, "Planner", Icons.Filled.EventNote) { vm.openPlanner() }
+        TabItem(vm, AppScreen.ANALYTICS, "Analytics", Icons.Filled.BarChart) { vm.openAnalytics() }
+        TabItem(vm, AppScreen.ABOUT, "About", Icons.Filled.Info) { vm.openAbout() }
     }
 }
 

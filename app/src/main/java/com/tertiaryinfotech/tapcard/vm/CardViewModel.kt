@@ -10,11 +10,22 @@ import androidx.lifecycle.viewModelScope
 import com.tertiaryinfotech.tapcard.model.AnalyticsSummary
 import com.tertiaryinfotech.tapcard.model.AppScreen
 import com.tertiaryinfotech.tapcard.model.Appointment
+import com.tertiaryinfotech.tapcard.model.CardChanges
 import com.tertiaryinfotech.tapcard.model.Contact
+import com.tertiaryinfotech.tapcard.model.ContactMatch
+import com.tertiaryinfotech.tapcard.model.ContactMatcher
+import com.tertiaryinfotech.tapcard.model.ContactMerge
+import com.tertiaryinfotech.tapcard.model.ContactNotes
+import com.tertiaryinfotech.tapcard.model.ContactTags
 import com.tertiaryinfotech.tapcard.model.DigitalCard
 import com.tertiaryinfotech.tapcard.model.Lead
+import com.tertiaryinfotech.tapcard.model.SessionDuration
 import com.tertiaryinfotech.tapcard.model.Task
 import com.tertiaryinfotech.tapcard.model.UserSettings
+import com.tertiaryinfotech.tapcard.model.tagList
+import com.tertiaryinfotech.tapcard.model.withTags
+import com.tertiaryinfotech.tapcard.net.ApiConfig
+import com.tertiaryinfotech.tapcard.net.ApiException
 import com.tertiaryinfotech.tapcard.net.AuthResult
 import com.tertiaryinfotech.tapcard.net.AuthStore
 import com.tertiaryinfotech.tapcard.net.SESSION_EXPIRED_MESSAGE
@@ -23,13 +34,16 @@ import com.tertiaryinfotech.tapcard.net.TapcardApi
 import com.tertiaryinfotech.tapcard.ocr.CardScanner
 import com.tertiaryinfotech.tapcard.util.Appearance
 import com.tertiaryinfotech.tapcard.util.AppearanceStore
-import com.tertiaryinfotech.tapcard.util.CardLinks
+import com.tertiaryinfotech.tapcard.util.CardImageStore
+import com.tertiaryinfotech.tapcard.util.CardImages
 import com.tertiaryinfotech.tapcard.util.CardParser
 import com.tertiaryinfotech.tapcard.util.CardStore
 import com.tertiaryinfotech.tapcard.util.QrMode
 import com.tertiaryinfotech.tapcard.util.SettingsStore
 import com.tertiaryinfotech.tapcard.widget.WidgetStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,6 +59,19 @@ enum class AuthStep { EMAIL, CODE }
 /** Why the scanner was opened: to digitize YOUR paper card, or to save a person you met. */
 enum class ScanIntent { MY_CARD, CONTACT }
 
+/** How "Use my LinkedIn photo" went. */
+sealed interface LinkedInPhotoResult {
+    data object Imported : LinkedInPhotoResult
+    /** LinkedIn isn't connected yet: open LinkedIn's sign-in page ([url]) in a Custom Tab. */
+    data class SignIn(val url: String) : LinkedInPhotoResult
+    /** LinkedIn isn't switched on on the server: offer "Choose photo" instead. */
+    data object NotAvailable : LinkedInPhotoResult
+    data class Failed(val message: String) : LinkedInPhotoResult
+}
+
+/** The four tabs plus About: the screens that show the bottom bar and the Settings gear. */
+val TabScreens = setOf(AppScreen.HOME, AppScreen.CONTACTS, AppScreen.PLANNER, AppScreen.ANALYTICS, AppScreen.ABOUT)
+
 /**
  * Single source of truth for the app: holds the card list, the card being
  * edited/viewed, the active screen, auth state, and drives OCR + backend sync.
@@ -58,6 +85,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     private val auth = AuthStore(app)
     private val settingsStore = SettingsStore(app)
     private val appearanceStore = AppearanceStore(app)
+    private val cardImages = CardImageStore(app)
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Light / Dark / System (Settings → Appearance). Per device, not synced. */
@@ -179,14 +207,18 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     var isBooting by mutableStateOf(false)
         private set
 
-    // ---- Biometric lock (Settings → Security) ----
+    // ---- Biometric lock + "Stay signed in" (Settings → Security) ----
 
-    /** Whether the app locks behind fingerprint / face unlock on this device. */
+    /** Whether the app asks for fingerprint / face unlock when the sign-in lapses. */
     var biometricEnabled by mutableStateOf(auth.biometricEnabled)
         private set
 
     /** True while the signed-in app is hidden behind the unlock screen. */
-    var isLocked by mutableStateOf(auth.biometricEnabled && auth.token != null)
+    var isLocked by mutableStateOf(false)
+        private set
+
+    /** How long a sign-in lasts on this device before Tapcard asks again. */
+    var sessionDuration by mutableStateOf(SessionDuration.load(auth.sessionDays, auth.biometricEnabled))
         private set
 
     private var backgroundedAt = 0L
@@ -198,8 +230,18 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         isLocked = false
     }
 
+    fun chooseSessionDuration(value: SessionDuration) {
+        sessionDuration = value
+        auth.sessionDays = value.days
+    }
+
     fun unlock() {
         isLocked = false
+        markAuthenticated()
+    }
+
+    private fun markAuthenticated() {
+        auth.lastAuthAt = System.currentTimeMillis()
     }
 
     fun onAppBackgrounded() {
@@ -207,16 +249,37 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Lock again once the app has been away for [LOCK_GRACE_MS]. The short grace
-     * keeps the camera, photo picker and share sheet — which all leave the
-     * activity for a moment — from throwing up the unlock screen mid-task.
+     * Back in front: ask again when the "Stay signed in" time has run out (or,
+     * for "every time", after a minute away). The minute's grace keeps the
+     * camera, photo picker and share sheet — which all leave the activity for a
+     * moment — from throwing up the unlock screen mid-task.
      */
     fun onAppForegrounded() {
-        val away = System.currentTimeMillis() - backgroundedAt
-        if (biometricEnabled && token != null && backgroundedAt != 0L && away >= LOCK_GRACE_MS) {
-            isLocked = true
-        }
+        val away = if (backgroundedAt == 0L) 0L else System.currentTimeMillis() - backgroundedAt
         backgroundedAt = 0L
+        if (token == null || isLocked) return
+        if (System.currentTimeMillis() < externalFlowUntil) return // signing in to LinkedIn
+        if (sessionLapsed(away, coldLaunch = false)) requireSignInAgain()
+    }
+
+    private fun sessionLapsed(awayMs: Long, coldLaunch: Boolean): Boolean =
+        SessionDuration.lapsed(sessionDuration, auth.lastAuthAt, System.currentTimeMillis(), awayMs, coldLaunch)
+
+    /**
+     * The sign-in has run out: back to biometric unlock, or to the sign-in
+     * screen (cards and settings stay cached on this device).
+     */
+    private fun requireSignInAgain() {
+        if (biometricEnabled) {
+            isLocked = true
+            return
+        }
+        val notice = if (sessionDuration == SessionDuration.ALWAYS) {
+            "Please sign in again."
+        } else {
+            "Please sign in again. Tapcard keeps you signed in for ${sessionDuration.label}; you can change this in Settings."
+        }
+        endSession(notice)
     }
 
     // ---- Session expiry ----
@@ -242,6 +305,11 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun handleSessionExpired() {
         if (token == null) return
+        endSession(SESSION_EXPIRED_MESSAGE)
+    }
+
+    /** Drop the token and return to sign-in with [notice]; cached cards and settings stay. */
+    private fun endSession(notice: String) {
         auth.clearToken()
         token = null
         isLocked = false
@@ -253,7 +321,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         resetOtpFlow()
         authStartInLogin = true
         authLanding = false
-        authError = SESSION_EXPIRED_MESSAGE
+        authError = notice
         showAuth = true
     }
 
@@ -266,6 +334,11 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     init {
         TapcardApi.onSessionExpired = {
             viewModelScope.launch(Dispatchers.Main.immediate) { handleSessionExpired() }
+        }
+        if (token != null) {
+            // Signed in before "Stay signed in" existed: the clock starts now.
+            if (auth.lastAuthAt == 0L) markAuthenticated()
+            if (sessionLapsed(0L, coldLaunch = true)) requireSignInAgain()
         }
         val t = token
         if (t != null) enterAppWithSplash(t, renew = true) else updateCards(store.allCards())
@@ -310,13 +383,16 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** After signing back in, reopen the contact that couldn't be saved. */
+    /** After signing back in, reopen the contact that couldn't be saved (with its card photo). */
     private fun reopenPendingContact() {
         val pending = pendingContact ?: return
         if (token == null) return
-        contactDraft = pending
+        openContactForm(
+            pending,
+            photo = cardImages.read(CardImageStore.PENDING_ID),
+            returnTo = AppScreen.CONTACTS,
+        )
         contactRestored = true
-        screen = AppScreen.CONTACT_REVIEW
     }
 
     private fun reload() {
@@ -338,6 +414,12 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshSettings() {
         val t = token ?: return
         viewModelScope.launch {
+            // Categories changed offline go up first, so the server's older list doesn't replace them.
+            if (settingsStore.contactTagsDirty) {
+                TapcardApi.updateSettings(t, contactTags = settings.contactTags)
+                    .onSuccess { settingsStore.contactTagsDirty = false }
+                    .onFailure { return@launch }
+            }
             TapcardApi.fetchSettings(t).onSuccess(::applySettings)
         }
     }
@@ -380,27 +462,162 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         updateCardInPlace(card, card.copy(theme = theme, accentColor = accentColor), "Couldn't update design")
 
     /**
-     * Saves a change to a card without opening the editor — a design tap in
-     * Settings, a LinkedIn profile or WhatsApp number added from the QR panel,
-     * or a custom banner removed. Applied at once, rolled back if the sync fails.
+     * Picking a template on a card with its own banner ("Custom") switches back
+     * to the template's artwork: the banner is cleared and the design set in one save.
      */
-    fun updateCardInPlace(card: DigitalCard, updated: DigitalCard, errorTitle: String = "Couldn't save your card") {
-        if (shareCard?.id == card.id) shareCard = updated
-        updateCards(cards.map { if (it.id == card.id) updated else it })
-        if (draft.id == card.id) draft = updated
+    fun pickTemplate(card: DigitalCard, theme: String) =
+        updateCardInPlace(card, card.copy(theme = theme, coverBanner = ""), "Couldn't update design")
+
+    /** Saves in flight; the list is refreshed from the server once they're all back. */
+    private var cardSavesInFlight = 0
+
+    /**
+     * Saves a change to a card without opening the editor — a design tap in
+     * Settings, a profile photo, a LinkedIn profile or WhatsApp number added from
+     * the QR panel, or a custom banner removed. [card] is the card as the edit
+     * began: only the fields that differ from it are sent and applied, so the
+     * rest keeps what the server and this phone hold now (two saves in a row keep
+     * each other's result). Applied at once, undone if the sync fails.
+     */
+    fun updateCardInPlace(
+        card: DigitalCard,
+        updated: DigitalCard,
+        errorTitle: String = "Couldn't save your card",
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        val changes = CardChanges.changes(card, updated)
+        if (changes.isEmpty()) {
+            onDone(true)
+            return
+        }
+        applyCardEdit(card.id, updated, card)
         val t = token
-        if (t == null || updated.createdAtEpoch == 0L) {
-            if (t == null) store.save(updated)
+        if (t == null || card.createdAtEpoch == 0L) {
+            if (t == null) cards.firstOrNull { it.id == card.id }?.let(store::save)
+            onDone(true)
+            return
+        }
+        cardSavesInFlight++
+        viewModelScope.launch {
+            TapcardApi.updateCard(t, card.id, changes)
+                .onSuccess { onDone(true) }
+                .onFailure {
+                    applyCardEdit(card.id, card, updated) // put the edited fields back
+                    alertFailure(errorTitle, it, "Please check your connection.")
+                    onDone(false)
+                }
+            if (--cardSavesInFlight == 0) refreshFromServer()
+        }
+    }
+
+    /** Applies an edit ([edited] vs [original]) to the list, the open card and the share sheet. */
+    private fun applyCardEdit(id: String, edited: DigitalCard, original: DigitalCard) {
+        updateCards(cards.map { if (it.id == id) it.applying(edited, original) else it })
+        if (draft.id == id) draft = draft.applying(edited, original)
+        shareCard?.let { if (it.id == id) shareCard = it.applying(edited, original) }
+    }
+
+    // ---- Your card: profile photo, WhatsApp default ----
+
+    /** The profile-photo button on the Cards tab: a data URL or link, or "" to remove it. */
+    fun setProfilePhoto(card: DigitalCard, photo: String) =
+        updateCardInPlace(card, card.copy(profilePhoto = photo), "Couldn't save the photo")
+
+    /**
+     * "Use my LinkedIn photo": the server puts the LinkedIn photo on the card
+     * (silently, once LinkedIn is connected). Not connected yet → the app opens
+     * LinkedIn's sign-in ([LinkedInPhotoResult.SignIn]); the server finishes it
+     * and sends the app back to `tapcard://linkedin` ([onLinkedInReturn]).
+     */
+    fun importLinkedInPhoto(
+        card: DigitalCard,
+        /** False for the quiet daily try: never start a sign-in nobody asked for. */
+        offerSignIn: Boolean = true,
+        onResult: (LinkedInPhotoResult) -> Unit = {},
+    ) {
+        val t = token ?: run {
+            onResult(LinkedInPhotoResult.Failed("You're signed out. Sign in again."))
             return
         }
         viewModelScope.launch {
-            TapcardApi.updateCard(t, updated)
+            TapcardApi.importLinkedInPhoto(t, card.id)
+                .onSuccess { saved ->
+                    applyCardEdit(card.id, card.copy(profilePhoto = saved.profilePhoto), card)
+                    onResult(LinkedInPhotoResult.Imported)
+                }
                 .onFailure {
-                    updateCards(cards.map { c -> if (c.id == card.id) card else c })
-                    if (draft.id == card.id) draft = card
-                    alertFailure(errorTitle, it, "Please check your connection.")
+                    if (it is SessionExpiredException) return@onFailure
+                    if (it is ApiException && it.connect) {
+                        if (offerSignIn) onResult(linkedInSignIn(t, card.id))
+                    } else {
+                        onResult(LinkedInPhotoResult.Failed(it.message ?: "Please try again."))
+                    }
                 }
         }
+    }
+
+    /** LinkedIn's sign-in page for this card, or why it can't be offered. */
+    private suspend fun linkedInSignIn(token: String, cardId: String): LinkedInPhotoResult =
+        TapcardApi.linkedInConnectUrl(token, cardId).fold(
+            onSuccess = { LinkedInPhotoResult.SignIn(it) },
+            onFailure = {
+                if (it is ApiException && it.status == 503) LinkedInPhotoResult.NotAvailable
+                else LinkedInPhotoResult.Failed(it.message ?: "Please try again.")
+            },
+        )
+
+    /** Until when coming back to the app skips the "Stay signed in" check (LinkedIn sign-in open). */
+    private var externalFlowUntil = 0L
+
+    /** Called as the LinkedIn sign-in opens: its round trip shouldn't lock the app. */
+    fun beginLinkedInSignIn() {
+        externalFlowUntil = System.currentTimeMillis() + 15 * 60_000L
+    }
+
+    /** Back from LinkedIn: tapcard://linkedin?status=ok | cancelled | error&message=… */
+    fun onLinkedInReturn(status: String?, message: String?) {
+        externalFlowUntil = 0L
+        when (status) {
+            "ok" -> {
+                refreshFromServer()
+                activeAlert = AppAlert("LinkedIn photo added", "Your LinkedIn photo is on your card.")
+            }
+            "cancelled" -> Unit
+            else -> activeAlert = AppAlert(
+                "Couldn't get your LinkedIn photo",
+                message?.takeIf { it.isNotBlank() } ?: "Please try again, or choose a photo instead.",
+            )
+        }
+    }
+
+    /**
+     * A card with no photo gets the LinkedIn one by default: tried quietly, at
+     * most once a day per card, until it works or a photo is set.
+     */
+    fun importLinkedInPhotoIfMissing(card: DigitalCard) {
+        if (token == null || card.createdAtEpoch == 0L || card.profilePhoto.isNotBlank()) return
+        val key = "linkedinPhotoTried.${card.id}"
+        val now = System.currentTimeMillis()
+        if (now - settingsStore.time(key) < 86_400_000L) return
+        settingsStore.setTime(key, now)
+        importLinkedInPhoto(card, offerSignIn = false)
+    }
+
+    /**
+     * Your card's WhatsApp defaults to its mobile — the number the WhatsApp QR
+     * already chats with — so the card shows a WhatsApp row that matches the QR.
+     * Done once per card: clearing WhatsApp afterwards is respected.
+     */
+    fun fillWhatsAppIfMissing(card: DigitalCard) {
+        if (token == null || card.createdAtEpoch == 0L) return
+        val key = "whatsappFilled.${card.id}"
+        if (settingsStore.flag(key)) return
+        if (card.whatsapp.isNotBlank()) {
+            settingsStore.setFlag(key) // already has one: a later clear is the owner's choice
+            return
+        }
+        val filled = card.withWhatsAppFromMobile() ?: return
+        updateCardInPlace(card, filled, "Couldn't save your card") { ok -> if (ok) settingsStore.setFlag(key) }
     }
 
     /** Updates the card list and keeps the home-screen widget's card in sync. */
@@ -415,7 +632,11 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         isPeopleLoading = true
         viewModelScope.launch {
             TapcardApi.fetchLeads(t).onSuccess { leads = it }
-            TapcardApi.fetchContacts(t).onSuccess { contacts = it }
+            TapcardApi.fetchContacts(t).onSuccess {
+                contacts = it
+                learnTags(it)
+                syncCardImages(it)
+            }
             isPeopleLoading = false
         }
     }
@@ -455,50 +676,117 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startManualEntry() {
         draft = DigitalCard()
+        draftOriginal = null
         screen = AppScreen.REVIEW
     }
 
-    /**
-     * True when the contact-review screen was opened for MANUAL entry (blank,
-     * editable) rather than from a scan (populated, read-only).
-     */
-    var contactManualEntry by mutableStateOf(false)
-        private set
+    // ---- The contact form (scan to check, new contact, edit) ----
 
     /**
-     * The contact on the review form: pre-filled from a scan, blank for manual
-     * entry, or restored after the session expired mid-save. Always editable.
+     * The contact on the form: pre-filled from a scan (or a match it updates),
+     * blank for a new contact, a saved one to edit, or restored after the
+     * session expired mid-save. Always editable.
      */
     var contactDraft by mutableStateOf(Contact())
+
+    /**
+     * Office, website, LinkedIn and opportunities: kept inside `notes` on the
+     * server, edited on the form as fields and written back only on save.
+     */
+    var contactDetails by mutableStateOf(ContactNotes())
+
+    /** Set when the capture matched someone already in Contacts or Leads. */
+    var contactMerge by mutableStateOf<ContactMerge?>(null)
+        private set
+
+    /** The user chose "Save as a new contact instead". */
+    var contactKeptSeparate by mutableStateOf(false)
+        private set
+
+    /** A just-scanned card's photo (JPEG), saved with the contact. */
+    var contactPhoto by mutableStateOf<ByteArray?>(null)
+        private set
 
     /** True when [contactDraft] came back from an interrupted save (shows a short note). */
     var contactRestored by mutableStateOf(false)
         private set
 
+    /** True when the form holds a fresh scan (shows "nothing could be read" when it's empty). */
+    var contactFromScan by mutableStateOf(false)
+        private set
+
+    /** Where the form goes back to: the scanner, or Contacts. */
+    private var contactFormReturn = AppScreen.CONTACTS
+
+    /** Bumped whenever card photos change on this phone, so thumbnails reload. */
+    var cardPhotoVersion by mutableStateOf(0)
+        private set
+
+    /** Open the contact form. */
+    fun openContactForm(
+        contact: Contact = Contact(),
+        merge: ContactMerge? = null,
+        photo: ByteArray? = null,
+        returnTo: AppScreen = AppScreen.CONTACTS,
+        fromScan: Boolean = false,
+    ) {
+        // WhatsApp defaults to the mobile (no way to look a number up on WhatsApp).
+        val start = contact.withWhatsAppFromMobile()
+        contactDraft = start
+        contactDetails = ContactNotes.parse(start.notes)
+        contactMerge = merge
+        contactKeptSeparate = false
+        contactPhoto = photo
+        contactRestored = false
+        contactFromScan = fromScan
+        contactFormReturn = returnTo
+        learnTags(listOf(start))
+        screen = AppScreen.CONTACT_REVIEW
+    }
+
+    /** "Save as a new contact instead": the capture on its own, not merged into the match. */
+    fun keepContactSeparate() {
+        val merge = contactMerge ?: return
+        val asNew = merge.asNew.withWhatsAppFromMobile()
+        contactDraft = asNew
+        contactDetails = ContactNotes.parse(asNew.notes)
+        contactKeptSeparate = true
+    }
+
+    /** The saved card photo of a contact, from this phone's copy. */
+    fun cardPhotoFile(contactId: String) = cardImages.file(contactId)
+
     /** Leave the contact form without saving; a restored draft is dropped for good. */
     fun discardContactDraft() {
         val wasRestored = contactRestored
         stashPendingContact(null)
+        if (wasRestored) cardImages.delete(CardImageStore.PENDING_ID)
+        clearContactForm()
+        if (contactFormReturn == AppScreen.SCAN && !wasRestored) startScan() else openContacts()
+    }
+
+    private fun clearContactForm() {
         contactRestored = false
         contactDraft = Contact()
-        if (wasRestored) openContacts() else startScan()
+        contactDetails = ContactNotes()
+        contactMerge = null
+        contactKeptSeparate = false
+        contactPhoto = null
+        contactFromScan = false
     }
 
     /**
      * "Enter manually" from the scanner. Manual entry needs an editable form:
      *  • MY_CARD  → the card editor (build your own card)
-     *  • CONTACT  → the contact-review screen in editable mode
-     * (Scanned data, by contrast, lands on the same screen read-only.)
+     *  • CONTACT  → the contact form, blank
      */
     fun enterScannedManually() {
         draft = DigitalCard()
+        draftOriginal = null
         if (scanIntent == ScanIntent.MY_CARD) {
             screen = AppScreen.REVIEW
         } else {
-            contactManualEntry = true
-            contactRestored = false
-            contactDraft = Contact()
-            screen = AppScreen.CONTACT_REVIEW
+            openContactForm(returnTo = AppScreen.SCAN)
         }
     }
 
@@ -507,7 +795,11 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         screen = AppScreen.CARD
     }
 
+    /** The card as the editor opened it: a save sends only what changed since. */
+    private var draftOriginal: DigitalCard? = null
+
     fun editDraft() {
+        draftOriginal = draft
         screen = AppScreen.REVIEW
     }
 
@@ -519,6 +811,10 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     fun openAnalytics() {
         refreshAnalytics()
         screen = AppScreen.ANALYTICS
+    }
+
+    fun openAbout() {
+        screen = AppScreen.ABOUT
     }
 
     // ---- Planner (tasks + appointments) ----
@@ -617,8 +913,22 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The tab Settings was opened from (the gear sits on every tab). */
+    private var settingsReturn = AppScreen.HOME
+
     fun openSettings() {
+        if (screen != AppScreen.SETTINGS) settingsReturn = screen
         screen = AppScreen.SETTINGS
+    }
+
+    fun closeSettings() {
+        when (val back = settingsReturn.takeIf { it in TabScreens } ?: AppScreen.HOME) {
+            AppScreen.HOME -> goHome()
+            AppScreen.CONTACTS -> openContacts()
+            AppScreen.PLANNER -> openPlanner()
+            AppScreen.ANALYTICS -> openAnalytics()
+            else -> screen = back
+        }
     }
 
     /** Opens the share bottom sheet for [card]. */
@@ -642,20 +952,62 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- People (leads + contacts) ----
 
-    /** Saves a contact by hand, then refreshes the list. Requires sign-in. */
-    fun addContact(contact: Contact) {
-        val t = token ?: return
+    /** Saves the contact form: a new contact, an edit, or a capture merged into a match. */
+    fun saveContactForm() {
+        val t = token ?: run {
+            activeAlert = AppAlert("Sign in needed", "Sign in to save contacts to your account.")
+            return
+        }
+        val contact = contactDraft.copy(notes = contactDetails.composed).withWhatsAppFromMobile()
         if (contact.name.isBlank()) {
             activeAlert = AppAlert("Name needed", "Add a name before saving this contact.")
             return
         }
+        if (isSaving) return
+        isSaving = true
+        val photo = contactPhoto
+        val merge = contactMerge
+        val keptSeparate = contactKeptSeparate
+        val restored = contactRestored
         viewModelScope.launch {
-            TapcardApi.createContact(t, contact)
-                .onSuccess { refreshPeople() }
-                .onFailure {
-                    if (it is SessionExpiredException) stashPendingContact(contact)
-                    alertFailure("Couldn't save", it, "Please try again.")
+            val result = if (contact.id.isBlank()) TapcardApi.createContact(t, contact)
+            else TapcardApi.updateContact(t, contact)
+            result
+                .onSuccess { saved ->
+                    isSaving = false
+                    when {
+                        photo != null -> storeCardPhoto(saved.id, photo)
+                        restored -> cardImages.read(CardImageStore.PENDING_ID)?.let { storeCardPhoto(saved.id, it) }
+                    }
+                    cardImages.delete(CardImageStore.PENDING_ID)
+                    // A matched lead is now this contact: clear it from the inbox.
+                    val lead = (merge?.match as? ContactMatch.SavedLead)?.lead
+                    if (lead != null && !keptSeparate) {
+                        TapcardApi.deleteLead(t, lead.id)
+                        leads = leads.filterNot { it.id == lead.id }
+                    }
+                    upsertContact(saved)
+                    stashPendingContact(null)
+                    clearContactForm()
+                    openContacts()
                 }
+                .onFailure {
+                    isSaving = false
+                    // Keep what was scanned or typed; the form reopens after sign-in.
+                    if (it is SessionExpiredException) {
+                        stashPendingContact(contact)
+                        if (photo != null) cardImages.save(CardImageStore.PENDING_ID, photo)
+                    }
+                    alertFailure("Couldn't save the contact", it, "Please try again.")
+                }
+        }
+    }
+
+    private fun upsertContact(saved: Contact) {
+        contacts = if (contacts.any { it.id == saved.id }) {
+            contacts.map { if (it.id == saved.id) saved else it }
+        } else {
+            listOf(saved) + contacts
         }
     }
 
@@ -668,9 +1020,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             TapcardApi.updateContact(t, contact)
-                .onSuccess { saved ->
-                    contacts = contacts.map { if (it.id == saved.id) saved else it }
-                }
+                .onSuccess(::upsertContact)
                 .onFailure {
                     if (it is SessionExpiredException) stashPendingContact(contact)
                     alertFailure("Couldn't save", it, "Please try again.")
@@ -682,18 +1032,38 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         val t = token ?: return
         viewModelScope.launch {
             TapcardApi.deleteContact(t, contact.id)
-                .onSuccess { refreshPeople() }
+                .onSuccess {
+                    // The server deletes the card photo with the contact.
+                    cardImages.delete(contact.id)
+                    contacts = contacts.filterNot { it.id == contact.id }
+                    if (screen == AppScreen.CONTACT_REVIEW && contactDraft.id == contact.id) {
+                        clearContactForm()
+                        openContacts()
+                    } else {
+                        refreshPeople()
+                    }
+                }
                 .onFailure { alertFailure("Couldn't delete", it, "Please try again.") }
         }
     }
 
-    /** Converts a captured lead into a saved contact, then dismisses the lead. */
+    /**
+     * Converts a captured lead into a saved contact, then dismisses the lead.
+     * Someone already in Contacts gets the lead's details added instead of a
+     * second entry.
+     */
     fun saveLeadAsContact(lead: Lead) {
         val t = token ?: return
+        val draft = ContactMatcher.draft(lead.toContact(), contacts, emptyList(), settings.countryCode)
+        val contact = draft.contact.withWhatsAppFromMobile()
         viewModelScope.launch {
-            TapcardApi.createContact(t, lead.toContact())
-                .onSuccess {
+            val result = if (contact.id.isBlank()) TapcardApi.createContact(t, contact)
+            else TapcardApi.updateContact(t, contact)
+            result
+                .onSuccess { saved ->
                     TapcardApi.deleteLead(t, lead.id)
+                    leads = leads.filterNot { it.id == lead.id }
+                    upsertContact(saved)
                     refreshPeople()
                 }
                 .onFailure { alertFailure("Couldn't save", it, "Please try again.") }
@@ -706,6 +1076,184 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             TapcardApi.deleteLead(t, lead.id)
                 .onSuccess { refreshPeople() }
                 .onFailure { alertFailure("Couldn't dismiss", it, "Please try again.") }
+        }
+    }
+
+    // ---- Card photos (the scanned business card on a contact) ----
+
+    /** Keep the photo on this phone, then upload it; a failed upload is retried on the next sync. */
+    private fun storeCardPhoto(contactId: String, jpeg: ByteArray) {
+        cardImages.save(contactId, jpeg)
+        cardImages.markUpload(contactId)
+        cardPhotoVersion++
+        val t = token ?: return
+        viewModelScope.launch {
+            TapcardApi.uploadCardImage(t, contactId, jpeg).onSuccess { at ->
+                cardImages.setStamp(contactId, at)
+                cardImages.clearUpload(contactId)
+                contacts = contacts.map { if (it.id == contactId) it.copy(cardImageAt = at) else it }
+            }
+        }
+    }
+
+    private var isSyncingImages = false
+
+    /**
+     * Bring this phone's card photos level with the server: upload the ones
+     * still waiting, download any that are new or changed (`cardImageAt`
+     * differs from the copy here), and drop copies of photos removed elsewhere.
+     */
+    private fun syncCardImages(list: List<Contact>) {
+        val t = token ?: return
+        if (isSyncingImages) return
+        isSyncingImages = true
+        viewModelScope.launch {
+            var changed = false
+            val byId = list.associateBy { it.id }
+            for (id in cardImages.pendingUploads()) {
+                if (byId[id] == null) continue // not (yet) in this list
+                val bytes = cardImages.read(id)
+                if (bytes == null) {
+                    cardImages.clearUpload(id)
+                    continue
+                }
+                TapcardApi.uploadCardImage(t, id, bytes).onSuccess { at ->
+                    cardImages.setStamp(id, at)
+                    cardImages.clearUpload(id)
+                }
+            }
+            val waiting = cardImages.pendingUploads()
+            for (contact in list) {
+                if (contact.id in waiting) continue
+                val at = contact.cardImageAt
+                if (at.isBlank()) {
+                    // Removed on the server (or never there) — but keep a photo that hasn't been uploaded.
+                    if (cardImages.stamp(contact.id).isNotBlank()) {
+                        cardImages.delete(contact.id)
+                        changed = true
+                    }
+                    continue
+                }
+                if (cardImages.has(contact.id) && cardImages.stamp(contact.id) == at) continue
+                TapcardApi.downloadCardImage(t, contact.id).onSuccess { bytes ->
+                    if (bytes != null) {
+                        cardImages.save(contact.id, bytes)
+                        cardImages.setStamp(contact.id, at)
+                        changed = true
+                    }
+                }
+            }
+            isSyncingImages = false
+            if (changed) cardPhotoVersion++
+        }
+    }
+
+    // ---- Contact categories (tags) ----
+
+    /** The categories to choose from: the account's list, or the defaults while it has none. */
+    val contactTags: List<String> get() = ContactTags.effective(settings.contactTags)
+
+    /** Add any category these contacts carry that isn't in the list yet (one typed on the web, say). */
+    fun learnTags(from: List<Contact>) {
+        val tags = contactTags.toMutableList()
+        for (tag in from.flatMap { it.tagList }) {
+            if (tags.none { ContactTags.same(it, tag) }) tags += tag
+        }
+        if (tags != contactTags) pushContactTags(tags, quiet = true)
+    }
+
+    /** The category as stored: an existing one with that name (any case), or the new one added. */
+    fun addTag(name: String): String? {
+        val clean = ContactTags.clean(name)
+        if (clean.isEmpty()) return null
+        contactTags.firstOrNull { ContactTags.same(it, clean) }?.let { return it }
+        pushContactTags(contactTags + clean)
+        return clean
+    }
+
+    /** Moves a category up (-1) or down (+1) the list. */
+    fun moveTag(tag: String, delta: Int) {
+        val tags = contactTags.toMutableList()
+        val from = tags.indexOfFirst { ContactTags.same(it, tag) }
+        val to = from + delta
+        if (from < 0 || to !in tags.indices) return
+        tags.add(to, tags.removeAt(from))
+        pushContactTags(tags)
+    }
+
+    /** True while a rename or delete updates the contacts. */
+    var isRetagging by mutableStateOf(false)
+        private set
+
+    /** Rename a category on every contact that has it. Renaming onto another category's name merges the two. */
+    fun renameTag(old: String, newName: String) {
+        val new = ContactTags.clean(newName)
+        if (new.isEmpty() || new == old) return
+        retag({ tags ->
+            if (tags.none { ContactTags.same(it, old) }) return@retag null
+            val result = mutableListOf<String>()
+            for (tag in tags) {
+                val renamed = if (ContactTags.same(tag, old)) new else tag
+                if (result.none { ContactTags.same(it, renamed) }) result += renamed
+            }
+            result
+        }) {
+            val tags = contactTags.toMutableList()
+            val merging = tags.any { ContactTags.same(it, new) && !ContactTags.same(it, old) }
+            if (merging) {
+                tags.removeAll { ContactTags.same(it, old) }
+            } else {
+                val i = tags.indexOfFirst { ContactTags.same(it, old) }
+                if (i >= 0) tags[i] = new
+            }
+            pushContactTags(tags)
+        }
+    }
+
+    /** Remove a category from the list and from every contact that has it. The contacts are kept. */
+    fun deleteTag(tag: String) {
+        retag({ tags ->
+            if (tags.any { ContactTags.same(it, tag) }) tags.filterNot { ContactTags.same(it, tag) } else null
+        }) {
+            pushContactTags(contactTags.filterNot { ContactTags.same(it, tag) })
+        }
+    }
+
+    /** Apply [change] (null = leave alone) to each contact's categories, save the ones that changed, then [after]. */
+    private fun retag(change: (List<String>) -> List<String>?, after: () -> Unit) {
+        val t = token ?: return
+        if (isRetagging) return
+        isRetagging = true
+        viewModelScope.launch {
+            var failed: Throwable? = null
+            for (contact in contacts) {
+                val tags = change(contact.tagList) ?: continue
+                TapcardApi.updateContact(t, contact.withTags(tags))
+                    .onSuccess(::upsertContact)
+                    .onFailure { failed = it }
+                if (failed != null) break
+            }
+            isRetagging = false
+            val error = failed
+            if (error != null) alertFailure("Couldn't update the category", error, "Please try again.")
+            else after()
+        }
+    }
+
+    /** Save the category list on the account (synced with the web and iOS). Kept here if offline. */
+    private fun pushContactTags(tags: List<String>, quiet: Boolean = false) {
+        applySettings(settings.copy(contactTags = tags))
+        val t = token ?: return
+        viewModelScope.launch {
+            TapcardApi.updateSettings(t, contactTags = tags)
+                .onSuccess {
+                    settingsStore.contactTagsDirty = false
+                    applySettings(it)
+                }
+                .onFailure {
+                    settingsStore.contactTagsDirty = true
+                    if (!quiet) alertFailure("Couldn't sync categories", it, "Saved on this phone; they'll sync when you're back online.")
+                }
         }
     }
 
@@ -864,6 +1412,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         isLocked = false
         activeAlert = null
         auth.save(result.token, result.name, result.email)
+        markAuthenticated()
         token = result.token
         authUserName = result.name
         authUserEmail = result.email
@@ -877,10 +1426,15 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logout() {
         auth.clear()
+        // Other people's card photos and the account's settings leave this phone.
+        cardImages.clearAll()
+        settingsStore.clear()
+        settings = UserSettings()
         biometricEnabled = false
+        sessionDuration = SessionDuration.load(auth.sessionDays, biometricEnabled = false)
         isLocked = false
         pendingContact = null
-        contactRestored = false
+        clearContactForm()
         token = null
         authUserName = null
         authUserEmail = null
@@ -949,15 +1503,22 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun onScannedCard(card: DigitalCard) {
         if (screen != AppScreen.SCAN) return
-        contactManualEntry = false
         isScanning = true
         viewModelScope.launch {
             val enriched = enrichIfTapcardLink(card)
+            if (scanIntent == ScanIntent.MY_CARD) {
+                isScanning = false
+                draft = enriched
+                draftOriginal = null
+                screen = AppScreen.REVIEW
+                return@launch
+            }
+            // Someone already saved: update them, not a duplicate. (Leads aren't
+            // offered here: a lead becomes a contact through its own "Save".)
+            val (known, _) = matchingPool(includeLeads = false)
             isScanning = false
-            draft = enriched
-            contactRestored = false
-            contactDraft = enriched.toContact()
-            screen = scanDestination()
+            val draft = ContactMatcher.draft(enriched.toContact(), known, emptyList(), settings.countryCode)
+            openContactForm(draft.contact, draft.merge, returnTo = AppScreen.SCAN, fromScan = true)
         }
     }
 
@@ -972,9 +1533,24 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         return TapcardApi.fetchPublicCard(slug).getOrNull() ?: card
     }
 
+    /**
+     * Who's already saved, fetched fresh for matching a capture (offline or
+     * signed out: what's on screen, or nobody).
+     */
+    private suspend fun matchingPool(includeLeads: Boolean): Pair<List<Contact>, List<Lead>> {
+        val t = token ?: return contacts to (if (includeLeads) leads else emptyList())
+        return coroutineScope {
+            val c = async { TapcardApi.fetchContacts(t).getOrNull() }
+            val l = async { if (includeLeads) TapcardApi.fetchLeads(t).getOrNull() else null }
+            val fetchedContacts = c.await()?.also { contacts = it } ?: contacts
+            val fetchedLeads = l.await()?.also { leads = it } ?: if (includeLeads) leads else emptyList()
+            fetchedContacts to fetchedLeads
+        }
+    }
+
     fun onImageCaptured(uri: Uri) {
-        contactManualEntry = false
         isScanning = true
+        val forContact = scanIntent == ScanIntent.CONTACT
         viewModelScope.launch {
             val result = runCatching {
                 // Universal scan: try a QR/barcode first (vCard/MECARD/profile link),
@@ -986,61 +1562,36 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                 // If it was a Tapcard link, pull the full card behind that slug.
                 enrichIfTapcardLink(base)
             }
-            isScanning = false
-            result.onSuccess { parsed ->
-                draft = if (parsed.isBlank) {
-                    activeAlert = AppAlert(
-                        "No text found",
-                        "Couldn't read any details from that photo. Try again with better lighting, or fill the card in by hand.",
-                    )
-                    DigitalCard()
-                } else {
-                    parsed
+            if (!forContact) {
+                isScanning = false
+                result.onSuccess { parsed ->
+                    draft = if (parsed.isBlank) {
+                        activeAlert = AppAlert(
+                            "No text found",
+                            "Couldn't read any details from that photo. Try again with better lighting, or fill the card in by hand.",
+                        )
+                        DigitalCard()
+                    } else {
+                        parsed
+                    }
+                }.onFailure {
+                    alertFailure("Scan failed", it, "Could not process the image.")
+                    draft = DigitalCard()
                 }
-                contactRestored = false
-                contactDraft = draft.toContact()
-                screen = scanDestination()
-            }.onFailure {
-                alertFailure("Scan failed", it, "Could not process the image.")
-                draft = DigitalCard()
-                contactRestored = false
-                contactDraft = Contact()
-                screen = scanDestination()
+                draftOriginal = null
+                screen = AppScreen.REVIEW
+                return@launch
             }
-        }
-    }
-
-    /** Saves a scanned person to Contacts, then jumps to the Contacts list. */
-    fun saveScannedContact(contact: Contact) {
-        val t = token ?: run {
-            activeAlert = AppAlert("Sign in needed", "Sign in to save contacts to your account.")
-            return
-        }
-        if (contact.name.isBlank()) {
-            activeAlert = AppAlert("Name needed", "Add a name before saving this contact.")
-            return
-        }
-        if (isSaving) return
-        isSaving = true
-        viewModelScope.launch {
-            // A restored draft of an existing contact is an edit, not a second copy.
-            val result = if (contact.id.isBlank()) TapcardApi.createContact(t, contact)
-            else TapcardApi.updateContact(t, contact)
-            result
-                .onSuccess {
-                    isSaving = false
-                    stashPendingContact(null)
-                    contactRestored = false
-                    contactDraft = Contact()
-                    refreshPeople()
-                    screen = AppScreen.CONTACTS
-                }
-                .onFailure {
-                    isSaving = false
-                    // Keep what was scanned or typed; the form reopens after sign-in.
-                    if (it is SessionExpiredException) stashPendingContact(contact)
-                    alertFailure("Couldn't save", it, "Please try again.")
-                }
+            // Someone else's card: keep the photo with the contact, and match the
+            // scan against who's already saved so a re-scan updates them.
+            val photo = CardImages.jpegBytes(getApplication(), uri)
+            val (known, knownLeads) = matchingPool(includeLeads = true)
+            isScanning = false
+            result.exceptionOrNull()?.let { alertFailure("Scan failed", it, "Could not process the image.") }
+            // A card that can't be read still opens the form, empty, to fill in.
+            val scanned = result.getOrNull()?.takeUnless { it.isBlank }?.toContact() ?: Contact()
+            val draft = ContactMatcher.draft(scanned, known, knownLeads, settings.countryCode)
+            openContactForm(draft.contact, draft.merge, photo, returnTo = AppScreen.SCAN, fromScan = true)
         }
     }
 
@@ -1069,13 +1620,25 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (isSaving) return
-        isSaving = true
         val isNew = draft.createdAtEpoch == 0L
+        // An edit sends only the fields that changed since the editor opened, so
+        // a photo or link set elsewhere since isn't blanked by this copy.
+        val original = draftOriginal ?: cards.firstOrNull { it.id == draft.id }
+        val changes = if (isNew || original == null) emptyMap() else CardChanges.changes(original, draft)
+        if (!isNew && original != null && changes.isEmpty()) {
+            screen = AppScreen.CARD
+            return
+        }
+        isSaving = true
+        val edited = draft
         viewModelScope.launch {
-            val result = if (isNew) TapcardApi.createCard(t, draft) else TapcardApi.updateCard(t, draft)
+            val result = if (isNew || original == null) TapcardApi.createCard(t, edited)
+            else TapcardApi.updateCard(t, edited.id, changes)
             isSaving = false
             result.onSuccess { saved ->
                 draft = saved
+                draftOriginal = null
+                updateCards(cards.map { if (it.id == saved.id) saved else it })
                 refreshFromServer()
                 screen = AppScreen.CARD
             }.onFailure {

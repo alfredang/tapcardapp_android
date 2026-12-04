@@ -23,6 +23,20 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY, json.encodeToString(settings)).apply()
     }
 
+    /** The contact categories were changed offline and still have to be sent. */
+    var contactTagsDirty: Boolean
+        get() = prefs.getBoolean("contactTagsDirty", false)
+        set(value) = prefs.edit().putBoolean("contactTagsDirty", value).apply()
+
+    // Per-device flags (card helpers that run once, or once a day).
+    fun flag(key: String): Boolean = prefs.getBoolean("flag.$key", false)
+    fun setFlag(key: String) = prefs.edit().putBoolean("flag.$key", true).apply()
+    fun time(key: String): Long = prefs.getLong("time.$key", 0L)
+    fun setTime(key: String, value: Long) = prefs.edit().putLong("time.$key", value).apply()
+
+    /** Sign-out: forget the account's synced settings and per-card flags. */
+    fun clear() = prefs.edit().clear().apply()
+
     private companion object {
         const val KEY = "settings"
     }

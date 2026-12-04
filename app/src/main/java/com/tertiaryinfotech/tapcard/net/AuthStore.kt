@@ -6,6 +6,7 @@ import android.content.Context
 class AuthStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("TapcardAuth", Context.MODE_PRIVATE)
+    private val devicePrefs = context.getSharedPreferences("TapcardDevice", Context.MODE_PRIVATE)
 
     val token: String? get() = prefs.getString("token", null)
     val userName: String? get() = prefs.getString("name", null)
@@ -33,6 +34,21 @@ class AuthStore(context: Context) {
         set(value) = prefs.edit().apply {
             if (value == null) remove("pendingContact") else putString("pendingContact", value)
         }.apply()
+
+    /**
+     * Settings → Security → Stay signed in, in days (0 = every time); null when
+     * never chosen. A device setting that outlives sign-out.
+     */
+    var sessionDays: Int?
+        get() = if (devicePrefs.contains("sessionDays")) devicePrefs.getInt("sessionDays", 7) else null
+        set(value) = devicePrefs.edit().apply {
+            if (value == null) remove("sessionDays") else putInt("sessionDays", value)
+        }.apply()
+
+    /** When the user last signed in or unlocked (epoch ms); 0 = unknown. */
+    var lastAuthAt: Long
+        get() = prefs.getLong("lastAuthAt", 0L)
+        set(value) = prefs.edit().putLong("lastAuthAt", value).apply()
 
     /** Drops only the token: the session ended but the identity is still shown on sign-in. */
     fun clearToken() = prefs.edit().remove("token").apply()

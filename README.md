@@ -50,6 +50,13 @@ business-card platform, built with Jetpack Compose and Material 3.
 - ✏️ **Review & edit** — fix anything before you save; nothing is locked in
 - 🔳 **Smart QR code** — switch between **WhatsApp** (scanning opens a chat with you, pre-filled with *"Hi Alfred, I have added your contact to my WhatsApp."* — or, with your own WhatsApp QR added in Settings, saves you as a WhatsApp contact), **LinkedIn**, your **card link**, or an offline **vCard**; pick the default in Settings
 - 🪪 **Scan other people's cards into Contacts** — the camera button asks whose card it is; someone else's opens a pre-filled contact to check, correct and save, synced with the web CRM. Contacts has its own scan button, and saved contacts can be edited
+- 🖼️ **Card photo on the contact** — the scanned card is stored with your Tapcard account, so it shows on a new phone, on iOS and on the website
+- 🏷️ **Categories** — Work, Personal, Business, Clients, Investors or your own; filter, rename and reorder them, synced with your account
+- 🔁 **No duplicates** — scanning someone you already have updates that contact (or lead) and keeps the replaced details in its notes
+- 🏢 **Company & Opportunities** — Company name, Office no. and Website, follow-up notes, and Call / WhatsApp / Email buttons; WhatsApp defaults to the mobile
+- 📊 **Analytics** — views, taps, leads and contacts, all time and the last 30 days, matching the website
+- ℹ️ **About tab** — version, links and feedback sent by WhatsApp or email; Settings is the gear on every tab
+- 💼 **Use my LinkedIn photo** — signs in to LinkedIn in a Custom Tab and returns to the app (`tapcard://linkedin`)
 - 🌏 **Country code** — local numbers like `9698 3731` get your dialling code, so WhatsApp and calls connect instead of failing with "invalid number"
 - 🎨 **20 card designs** — choose a style and colour scheme straight from Settings with a live preview; a picked colour also restyles the card's icons and Share button, "Auto" matches the design
 - 👤 **One-tap contact export** — add the card straight to your address book as a vCard
@@ -58,7 +65,7 @@ business-card platform, built with Jetpack Compose and Material 3.
 - ⌨️ **Add by hand** — no card? Type the details in and still get a QR
 - 🌗 **Light, dark or system theme** — Settings → Appearance; follows the phone by default
 - 🔐 **Biometric lock** — optionally unlock Tapcard with your fingerprint or face
-- 🔁 **Stays signed in** — the session renews each time you open the app; if it does expire you are asked to sign in again and nothing you were saving is lost
+- 🔑 **Stay signed in** — every launch, 3, 7 (default) or 30 days; the session renews on open, and if it expires nothing you were saving is lost
 - ☁️ **Synced with the web** — sign in and your cards, contacts and Settings (country code, default QR, design) stay in sync with [tapcard.tertiaryinfotech.com](https://tapcard.tertiaryinfotech.com)
 - 🔒 **On-device scanning** — card photos are read on the phone; works offline without an account
 
@@ -115,11 +122,12 @@ tapcardapp/
 │       ├── java/com/tertiaryinfotech/tapcard/
 │       │   ├── MainActivity.kt
 │       │   ├── TapcardApplication.kt
-│       │   ├── model/         # DigitalCard, AppScreen
+│       │   ├── model/         # DigitalCard, Contact, Analytics, ContactMerge/Notes/Tags, SessionPolicy
+│       │   ├── net/           # TapcardApi, AuthStore
 │       │   ├── ocr/           # CardScanner (ML Kit)
-│       │   ├── util/          # CardParser, CardStore, VCard
+│       │   ├── util/          # CardParser, CardStore, CardImageStore, SettingsStore, VCard
 │       │   ├── vm/            # CardViewModel
-│       │   └── ui/            # Home, Scan, Review, CardDetail, theme
+│       │   └── ui/            # Home, Contacts, Planner, Analytics, About, Settings (gear), Review, theme
 │       └── res/               # icons, themes, strings
 ├── scripts/make_keystore.sh   # release signing helper
 ├── store/                     # Play Store listing, privacy policy, assets
@@ -165,7 +173,8 @@ See [PLAY_STORE_SETUP.md](PLAY_STORE_SETUP.md) for the full Play Store submissio
 The camera is used only to photograph a business card, and the text is read entirely
 on-device by ML Kit. Signing in (email/password, email OTP or Google) links the app to your
 Tapcard account at [tapcard.tertiaryinfotech.com](https://tapcard.tertiaryinfotech.com), which
-hosts your public card page and syncs your card settings with the web app.
+hosts your public card page and syncs your cards, contacts (with their scanned card photos),
+categories and settings with the web app.
 See [store/privacy-policy.md](store/privacy-policy.md).
 
 ## Contributing

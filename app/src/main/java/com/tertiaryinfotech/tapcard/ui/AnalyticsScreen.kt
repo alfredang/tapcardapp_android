@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PersonAddAlt1
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TouchApp
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tertiaryinfotech.tapcard.model.AnalyticsTotals
 import com.tertiaryinfotech.tapcard.model.CardStats
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.ui.theme.DisplayFontFamily
@@ -55,18 +58,7 @@ private val BarPalette = listOf(
     Color(0xFF0891B2), Color(0xFFEC4899), Color(0xFFEA580C), Color(0xFF6366F1),
 )
 
-/** Human labels for the raw analytics event types. */
-private val EventLabels = mapOf(
-    "VIEW" to "Card views",
-    "QR_SCAN" to "QR scans",
-    "WHATSAPP_CLICK" to "WhatsApp taps",
-    "EMAIL_CLICK" to "Email taps",
-    "WEBSITE_CLICK" to "Website taps",
-    "PHONE_CLICK" to "Call taps",
-    "SOCIAL_CLICK" to "Social taps",
-    "VCF_DOWNLOAD" to "Contact saves",
-    "LEAD_SUBMIT" to "Leads captured",
-)
+private val StatAmber = Color(0xFFF59E0B)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,7 +69,8 @@ fun AnalyticsScreen(vm: CardViewModel) {
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         if (!vm.isAuthenticated) {
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp, vertical = 20.dp)) {
+                TabHeader(vm, "Analytics")
                 SignedOutState(
                     icon = Icons.Filled.BarChart,
                     title = "See how your card performs",
@@ -88,21 +81,6 @@ fun AnalyticsScreen(vm: CardViewModel) {
             return@Scaffold
         }
 
-        if (vm.isAnalyticsLoading && data == null) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = BrandBlue)
-            }
-            return@Scaffold
-        }
-
-        val totals = data?.totals
-        val hasActivity = totals != null && (totals.views > 0 || totals.taps > 0 || totals.leads > 0)
-        // Exclude raw VIEW — it's already the headline "Views" stat, so the breakdown
-        // stays complementary (how people *engaged*) rather than repeating the number.
-        val breakdown = data?.byType.orEmpty().entries
-            .filter { it.value > 0 && it.key != "VIEW" }
-            .sortedByDescending { it.value }
-
         LazyColumn(
             Modifier
                 .fillMaxSize()
@@ -110,51 +88,101 @@ fun AnalyticsScreen(vm: CardViewModel) {
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                Column {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .tappable(vm::openSettings),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to settings",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
+            item { TabHeader(vm, "Analytics", "How your cards are performing") }
+
+            if (data == null) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) {
+                        if (vm.isAnalyticsLoading) CircularProgressIndicator(color = BrandBlue)
+                        else EmptyAnalytics { vm.cards.firstOrNull()?.let(vm::openShare) }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    ScreenTitle("Insights", "How your cards are performing")
                 }
+                return@LazyColumn
             }
 
+            val totals = data.totals
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatCard("Views", totals?.views ?: 0, Icons.Filled.Visibility, StatBlue, Modifier.weight(1f))
-                    StatCard("Taps", totals?.taps ?: 0, Icons.Filled.TouchApp, StatViolet, Modifier.weight(1f))
-                    StatCard("Leads", totals?.leads ?: 0, Icons.Filled.PersonAddAlt1, StatGreen, Modifier.weight(1f))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StatCard("Views", totals.views, Icons.Filled.Visibility, StatBlue, Modifier.weight(1f))
+                        StatCard("Taps", totals.taps, Icons.Filled.TouchApp, StatViolet, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StatCard("Leads", totals.leads, Icons.Filled.PersonAddAlt1, StatGreen, Modifier.weight(1f))
+                        StatCard("Contacts", totals.contacts, Icons.Filled.Groups, StatAmber, Modifier.weight(1f))
+                    }
                 }
             }
+            item { LastThirtyDays(data.recent) }
 
-            if (hasActivity) {
-                if (breakdown.isNotEmpty()) {
-                    item { SectionLabel("How people engaged") }
-                    item { BreakdownBars(breakdown.map { (EventLabels[it.key] ?: it.key) to it.value }) }
-                }
+            if (data.cards.isNotEmpty()) {
+                item { SectionLabel("By card") }
+                items(data.cards, key = { it.id.ifBlank { it.slug } }) { card -> CardStatRow(card) }
+            }
 
-                // Per-card only makes sense with more than one active card — otherwise
-                // it just repeats the totals above.
-                val cards = data?.cards.orEmpty().filter { it.views > 0 || it.taps > 0 }
-                if (cards.size > 1) {
-                    item { SectionLabel("By card") }
-                    items(cards, key = { it.id }) { card -> CardStatRow(card) }
-                }
-            } else {
+            val events = data.byType.entries.filter { it.value > 0 }.sortedByDescending { it.value }
+            if (events.isNotEmpty()) {
+                item { SectionLabel("By event") }
+                item { BreakdownBars(events.map { data.label(it.key) to it.value }) }
+            }
+            item {
+                Text(
+                    "Views and taps are counted on your card's web page. A WhatsApp QR opens WhatsApp directly, " +
+                        "so its scans can't be counted; the Card link QR's are.",
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            if (totals.views == 0 && totals.taps == 0 && totals.leads == 0) {
                 item { EmptyAnalytics { vm.cards.firstOrNull()?.let(vm::openShare) } }
             }
         }
+    }
+}
+
+// ─── Last 30 days ────────────────────────────────────────────────────────────────
+@Composable
+private fun LastThirtyDays(recent: AnalyticsTotals) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Filled.CalendarMonth,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                "Last 30 days",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth()) {
+            RecentFigure("Views", recent.views, Modifier.weight(1f))
+            RecentFigure("Taps", recent.taps, Modifier.weight(1f))
+            RecentFigure("Leads", recent.leads, Modifier.weight(1f))
+            RecentFigure("Contacts", recent.contacts, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun RecentFigure(label: String, value: Int, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value.toString(), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -248,18 +276,19 @@ private fun CardStatRow(card: CardStats) {
             .padding(16.dp),
     ) {
         Text(
-            card.name.ifBlank { "Untitled card" },
+            card.name.ifBlank { if (card.slug.isNotBlank()) "/c/${card.slug}" else "Untitled card" },
             fontWeight = FontWeight.SemiBold,
             fontSize = 15.sp,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (card.slug.isNotBlank()) {
-            Text("/${card.slug}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("/c/${card.slug}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MiniStat("Views", card.views, Modifier.weight(1f))
             MiniStat("Taps", card.taps, Modifier.weight(1f))
+            MiniStat("Leads", card.leads, Modifier.weight(1f))
         }
     }
 }

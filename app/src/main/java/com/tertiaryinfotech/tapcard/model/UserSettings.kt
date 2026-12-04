@@ -21,6 +21,11 @@ data class UserSettings(
      * code WhatsApp shows: scanning adds you as a contact.
      */
     val whatsappQr: String = "",
+    /**
+     * The account's contact categories, in display order. Empty until changed;
+     * the app then shows [ContactTags.defaults].
+     */
+    val contactTags: List<String> = emptyList(),
 ) {
     val defaultQrMode: QrMode get() = QrMode.fromServer(qrMode)
 }

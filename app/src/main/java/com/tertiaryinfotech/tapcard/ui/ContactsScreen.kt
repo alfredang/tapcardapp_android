@@ -78,6 +78,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tertiaryinfotech.tapcard.model.Contact
 import com.tertiaryinfotech.tapcard.model.Lead
+import com.tertiaryinfotech.tapcard.model.ContactTags
+import com.tertiaryinfotech.tapcard.model.hasTag
+import com.tertiaryinfotech.tapcard.model.tagList
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlueDeep
 import com.tertiaryinfotech.tapcard.ui.theme.DisplayFontFamily
@@ -88,17 +93,17 @@ import kotlin.math.abs
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactsScreen(vm: CardViewModel) {
-    var showAdd by remember { mutableStateOf(false) }
-    var detail by remember { mutableStateOf<Contact?>(null) }
-    var editing by remember { mutableStateOf<Contact?>(null) }
     var query by remember { mutableStateOf("") }
+    var filterTag by remember { mutableStateOf<String?>(null) }
+    var showTagManager by remember { mutableStateOf(false) }
     val shareMyCard = { vm.cards.firstOrNull()?.let { vm.openShare(it) } ?: Unit }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         if (!vm.isAuthenticated) {
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp, vertical = 20.dp)) {
+                TabHeader(vm, "Contacts")
                 SignedOutState(
                     icon = Icons.Filled.Groups,
                     title = "Keep your connections",
@@ -109,6 +114,9 @@ fun ContactsScreen(vm: CardViewModel) {
             return@Scaffold
         }
 
+        // A category deleted or renamed elsewhere drops out of the filter.
+        val activeFilter = filterTag?.takeIf { tag -> vm.contactTags.any { ContactTags.same(it, tag) } }
+
         LazyColumn(
             Modifier
                 .fillMaxSize()
@@ -117,15 +125,14 @@ fun ContactsScreen(vm: CardViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ScreenTitle("Contacts", "Leads and people you've saved", Modifier.weight(1f))
+                TabHeader(vm, "Contacts", "Leads and people you've saved") {
                     IconButton(onClick = shareMyCard) {
                         Icon(Icons.Filled.Share, contentDescription = "Share my card", tint = MaterialTheme.colorScheme.onSurface)
                     }
                     IconButton(onClick = vm::startScan) {
                         Icon(Icons.Filled.DocumentScanner, contentDescription = "Scan a business card", tint = MaterialTheme.colorScheme.onSurface)
                     }
-                    IconButton(onClick = { showAdd = true }) {
+                    IconButton(onClick = { vm.openContactForm() }) {
                         Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact", tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
@@ -133,9 +140,25 @@ fun ContactsScreen(vm: CardViewModel) {
 
             item { SearchField(query, onChange = { query = it }) }
 
+            item {
+                CategoryBar(
+                    tags = vm.contactTags,
+                    contacts = vm.contacts,
+                    selected = activeFilter,
+                    onSelect = { filterTag = it },
+                    onManage = { showTagManager = true },
+                )
+            }
+
             val q = query.trim()
-            val leads = if (q.isBlank()) vm.leads else vm.leads.filter { leadMatches(it, q) }
-            val contacts = if (q.isBlank()) vm.contacts else vm.contacts.filter { contactMatches(it, q) }
+            val leads = when {
+                activeFilter != null -> emptyList() // leads have no categories
+                q.isBlank() -> vm.leads
+                else -> vm.leads.filter { leadMatches(it, q) }
+            }
+            val contacts = vm.contacts
+                .filter { activeFilter == null || it.hasTag(activeFilter) }
+                .filter { q.isBlank() || contactMatches(it, q) }
 
             if (vm.isPeopleLoading && vm.leads.isEmpty() && vm.contacts.isEmpty()) {
                 item { LoadingRow() }
@@ -151,56 +174,28 @@ fun ContactsScreen(vm: CardViewModel) {
             if (contacts.isNotEmpty()) {
                 item { SectionHeader("SAVED CONTACTS", contacts.size) }
                 items(contacts, key = { it.id }) { contact ->
-                    ContactRow(contact, onClick = { detail = contact })
+                    ContactRow(
+                        contact,
+                        links = ContactLinks(contact, vm.settings.countryCode),
+                        photo = vm.cardPhotoFile(contact.id),
+                        photoVersion = vm.cardPhotoVersion,
+                        onClick = { vm.openContactForm(contact) },
+                    )
                 }
             }
 
-            // Empty states: no search matches vs. genuinely no contacts.
+            // Empty states: no search matches, an empty category, or genuinely no contacts.
             if (!vm.isPeopleLoading && leads.isEmpty() && contacts.isEmpty()) {
-                if (q.isNotBlank()) {
-                    item { NoSearchResults(q) }
-                } else {
-                    item { EmptyPeople(onShare = shareMyCard) }
+                when {
+                    q.isNotBlank() -> item { NoSearchResults(q) }
+                    activeFilter != null -> item { EmptyCategory(activeFilter) }
+                    else -> item { EmptyPeople(onShare = shareMyCard) }
                 }
             }
         }
     }
 
-    if (showAdd) {
-        AddContactDialog(
-            onDismiss = { showAdd = false },
-            onSave = { contact ->
-                showAdd = false
-                vm.addContact(contact)
-            },
-        )
-    }
-
-    editing?.let { contact ->
-        AddContactDialog(
-            initial = contact,
-            onDismiss = { editing = null },
-            onSave = { updated ->
-                editing = null
-                vm.updateContact(updated)
-            },
-        )
-    }
-
-    detail?.let { contact ->
-        ContactDetailDialog(
-            contact = contact,
-            onDismiss = { detail = null },
-            onEdit = {
-                detail = null
-                editing = contact
-            },
-            onDelete = {
-                detail = null
-                vm.deleteContact(contact)
-            },
-        )
-    }
+    if (showTagManager) TagManagerSheet(vm) { showTagManager = false }
 }
 
 private fun leadMatches(l: Lead, q: String) =
@@ -331,68 +326,100 @@ private val AvatarColors = listOf(
 private fun avatarColor(seed: String): Color =
     AvatarColors[abs(seed.hashCode()) % AvatarColors.size]
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContactRow(contact: Contact, onClick: () -> Unit) {
+private fun ContactRow(
+    contact: Contact,
+    links: ContactLinks,
+    photo: java.io.File?,
+    photoVersion: Int,
+    onClick: () -> Unit,
+) {
     val context = LocalContext.current
     val color = avatarColor(contact.displayName)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .shadow(8.dp, RoundedCornerShape(18.dp), spotColor = Color.Black.copy(alpha = 0.06f), ambientColor = Color.Black.copy(alpha = 0.04f))
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
-            .tappable(onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
             Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.78f)))),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .shadow(8.dp, RoundedCornerShape(18.dp), spotColor = Color.Black.copy(alpha = 0.06f), ambientColor = Color.Black.copy(alpha = 0.04f))
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
+                // Tap to open; long-press for Call / WhatsApp / Email.
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true })
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                contact.displayName.take(1).uppercase(),
-                color = Color.White,
-                fontFamily = DisplayFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 20.sp,
-            )
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                contact.displayName,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            val secondary = contact.subtitle.ifBlank { contact.email.ifBlank { contact.phone } }
-            if (secondary.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(secondary, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        // One-tap reach-out actions, when we have the detail.
-        if (contact.phone.isNotBlank()) {
-            QuickAction(Icons.Filled.Call, "Call ${contact.displayName}") {
-                context.launchSafely(
-                    Intent(Intent.ACTION_DIAL, Uri.parse("tel:${contact.phone.filter { it.isDigit() || it == '+' }}")),
-                    "No phone app available",
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.78f)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    contact.displayName.take(1).uppercase(),
+                    color = Color.White,
+                    fontFamily = DisplayFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
                 )
             }
-            Spacer(Modifier.width(8.dp))
-        }
-        if (contact.email.isNotBlank()) {
-            QuickAction(Icons.Filled.Email, "Email ${contact.displayName}") {
-                context.launchSafely(
-                    Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${contact.email}")),
-                    "No email app available",
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    contact.displayName,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
+                val secondary = contact.subtitle.ifBlank { contact.email.ifBlank { contact.phone } }
+                if (secondary.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(secondary, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                val tags = contact.tagList
+                if (tags.isNotEmpty()) {
+                    Spacer(Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Sell, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(12.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(tags.joinToString(" · "), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = BrandBlue, maxLines = 1)
+                    }
+                }
+            }
+            CardPhotoThumbnail(photo, photoVersion, Modifier.padding(start = 8.dp))
+            // One-tap reach-out actions, when we have the detail.
+            links.callTargets.firstOrNull()?.let { (_, number) ->
+                Spacer(Modifier.width(8.dp))
+                QuickAction(Icons.Filled.Call, "Call ${contact.displayName}") { context.dial(number) }
+            }
+            links.email?.let { url ->
+                Spacer(Modifier.width(8.dp))
+                QuickAction(Icons.Filled.Email, "Email ${contact.displayName}") { context.openLink(url, "No email app available") }
             }
         }
+        ContactActionsMenu(links, expanded = menu, onDismiss = { menu = false })
+    }
+}
+
+@Composable
+private fun EmptyCategory(tag: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 48.dp, start = 24.dp, end = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(Icons.Filled.Sell, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
+        Spacer(Modifier.height(12.dp))
+        Text("No contacts in $tag", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Open a contact and tap $tag under Categories to add it here.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }
 
@@ -435,281 +462,4 @@ private fun EmptyPeople(onShare: () -> Unit) {
         Spacer(Modifier.height(22.dp))
         PrimaryButton("Share my card", icon = Icons.Filled.Share, onClick = onShare)
     }
-}
-
-@Composable
-private fun ContactDetailDialog(contact: Contact, onDismiss: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
-    val context = LocalContext.current
-    val color = avatarColor(contact.displayName)
-
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surface),
-        ) {
-            // ---- Header: colored avatar + name + role ----
-            Row(
-                Modifier.fillMaxWidth().padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.78f)))),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        contact.displayName.take(1).uppercase(),
-                        color = Color.White,
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 24.sp,
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        contact.displayName,
-                        fontFamily = DisplayFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (contact.subtitle.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(contact.subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
-            // ---- Detail rows ----
-            val rows = buildList {
-                if (contact.phone.isNotBlank()) add(Triple(Icons.Filled.Call, "Mobile", contact.phone))
-                if (contact.whatsapp.isNotBlank()) add(Triple(Icons.AutoMirrored.Filled.Chat, "WhatsApp", contact.whatsapp))
-                if (contact.email.isNotBlank()) add(Triple(Icons.Filled.Email, "Email", contact.email))
-                if (contact.address.isNotBlank()) add(Triple(Icons.Filled.LocationOn, "Address", contact.address))
-            }
-            if (rows.isNotEmpty()) {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    rows.forEach { (icon, label, value) -> DetailRowChip(icon, label, value) }
-                }
-            }
-
-            if (contact.notes.isNotBlank()) {
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
-                    Text(
-                        "NOTES",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(contact.notes, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-
-            // ---- Primary actions ----
-            if (contact.phone.isNotBlank() || contact.email.isNotBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (contact.phone.isNotBlank()) {
-                        ActionPill("Call", Icons.Filled.Call, Modifier.weight(1f), filled = true) {
-                            context.launchSafely(
-                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:${contact.phone.filter { it.isDigit() || it == '+' }}")),
-                                "No phone app available",
-                            )
-                        }
-                    }
-                    if (contact.email.isNotBlank()) {
-                        ActionPill("Email", Icons.Filled.Email, Modifier.weight(1f), filled = contact.phone.isBlank()) {
-                            context.launchSafely(
-                                Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${contact.email}")),
-                                "No email app available",
-                            )
-                        }
-                    }
-                }
-            }
-
-            // ---- Footer ----
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-                Row {
-                    TextButton(onClick = onEdit) { Text("Edit", fontWeight = FontWeight.SemiBold) }
-                    TextButton(onClick = onDismiss) { Text("Close", fontWeight = FontWeight.SemiBold) }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-        }
-    }
-}
-
-@Composable
-private fun DetailRowChip(icon: ImageVector, label: String, value: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(BrandBlue.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-        }
-    }
-}
-
-@Composable
-private fun ActionPill(text: String, icon: ImageVector, modifier: Modifier, filled: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier
-            .height(46.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .then(
-                if (filled) Modifier.background(Brush.linearGradient(listOf(BrandBlue, BrandBlueDeep)))
-                else Modifier.border(1.5.dp, BrandBlue.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
-            )
-            .tappable(onClick),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = if (filled) Color.White else BrandBlue, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(text, color = if (filled) Color.White else BrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-    }
-}
-
-@Composable
-private fun AddContactDialog(initial: Contact = Contact(), onDismiss: () -> Unit, onSave: (Contact) -> Unit) {
-    var name by remember { mutableStateOf(initial.name) }
-    var company by remember { mutableStateOf(initial.company) }
-    var position by remember { mutableStateOf(initial.position) }
-    var email by remember { mutableStateOf(initial.email) }
-    var phone by remember { mutableStateOf(initial.phone) }
-    var whatsapp by remember { mutableStateOf(initial.whatsapp) }
-    var address by remember { mutableStateOf(initial.address) }
-    var notes by remember { mutableStateOf(initial.notes) }
-    var tags by remember { mutableStateOf(initial.tags) }
-    val isNew = initial.id.isBlank()
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .imePadding()
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(20.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(BrandBlue.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    if (isNew) "Add contact" else "Edit contact",
-                    fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Column(
-                Modifier
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                IconField("Name", name, Icons.Filled.Person, KeyboardType.Text) { name = it }
-                IconField("Company", company, Icons.Filled.Apartment, KeyboardType.Text) { company = it }
-                IconField("Position", position, Icons.Filled.Badge, KeyboardType.Text) { position = it }
-                IconField("Email", email, Icons.Filled.Email, KeyboardType.Email) { email = it }
-                IconField("Phone", phone, Icons.Filled.Phone, KeyboardType.Phone) { phone = it }
-                IconField("WhatsApp", whatsapp, Icons.AutoMirrored.Filled.Chat, KeyboardType.Phone) { whatsapp = it }
-                IconField("Address", address, Icons.Filled.LocationOn, KeyboardType.Text, singleLine = false) { address = it }
-                IconField("Notes", notes, Icons.Filled.Description, KeyboardType.Text, singleLine = false) { notes = it }
-                IconField("Tags (comma separated)", tags, Icons.Filled.Sell, KeyboardType.Text) { tags = it }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            PrimaryButton("Save contact", icon = Icons.Filled.PersonAdd) {
-                onSave(
-                    initial.copy(
-                        name = name, company = company, position = position,
-                        email = email, phone = phone, whatsapp = whatsapp,
-                        address = address, notes = notes, tags = tags,
-                    ),
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun IconField(
-    label: String,
-    value: String,
-    icon: ImageVector,
-    keyboardType: KeyboardType,
-    singleLine: Boolean = true,
-    onChange: (String) -> Unit,
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(label) },
-        leadingIcon = { Icon(icon, contentDescription = null) },
-        singleLine = singleLine,
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            focusedBorderColor = Color.Transparent,
-            unfocusedBorderColor = Color.Transparent,
-            focusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        ),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        modifier = Modifier.fillMaxWidth(),
-    )
 }

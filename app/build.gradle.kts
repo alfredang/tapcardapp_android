@@ -15,8 +15,8 @@ android {
         applicationId = "com.tertiaryinfotech.tapcardapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.6.8"
+        versionCode = 7
+        versionName = "1.7.0"
 
         vectorDrawables { useSupportLibrary = true }
     }
@@ -115,6 +115,9 @@ dependencies {
 
     // Fingerprint / face unlock for the optional app lock (Settings → Security).
     implementation("androidx.biometric:biometric:1.1.0")
+
+    // Custom Tabs: LinkedIn sign-in for the profile photo (returns via tapcard://linkedin).
+    implementation("androidx.browser:browser:1.8.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

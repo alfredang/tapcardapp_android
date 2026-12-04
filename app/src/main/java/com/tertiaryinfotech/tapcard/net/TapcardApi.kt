@@ -2,9 +2,12 @@ package com.tertiaryinfotech.tapcard.net
 
 import com.tertiaryinfotech.tapcard.model.AnalyticsSummary
 import com.tertiaryinfotech.tapcard.model.Appointment
+import com.tertiaryinfotech.tapcard.model.CardChanges
 import com.tertiaryinfotech.tapcard.model.Contact
+import com.tertiaryinfotech.tapcard.model.ContactTags
 import com.tertiaryinfotech.tapcard.model.ACCENT_AUTO
 import com.tertiaryinfotech.tapcard.model.DigitalCard
+import com.tertiaryinfotech.tapcard.model.tagList
 import com.tertiaryinfotech.tapcard.model.Lead
 import com.tertiaryinfotech.tapcard.model.Task
 import com.tertiaryinfotech.tapcard.model.UserSettings
@@ -32,6 +35,12 @@ const val SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in ag
  * 30 days) or been invalidated. The app returns to sign-in when it sees this.
  */
 class SessionExpiredException : Exception(SESSION_EXPIRED_MESSAGE)
+
+/**
+ * A request the server answered with an error. [status] is the HTTP code;
+ * [connect] is set when LinkedIn must first be connected on the website.
+ */
+class ApiException(message: String, val status: Int, val connect: Boolean = false) : Exception(message)
 
 /** Result of requesting an email OTP — whether the email is a brand-new account. */
 data class OtpRequestResult(val isNewAccount: Boolean)
@@ -68,28 +77,43 @@ object TapcardApi {
         path: String,
         token: String? = null,
         body: String? = null,
-    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+    ): Pair<Int, String> {
+        val (code, bytes) = send(method, path, token, body?.toByteArray(Charsets.UTF_8), "application/json")
+        return code to bytes.toString(Charsets.UTF_8)
+    }
+
+    /** The HTTP core: any body and content type, the raw response bytes back. */
+    private suspend fun send(
+        method: String,
+        path: String,
+        token: String?,
+        body: ByteArray?,
+        contentType: String?,
+        accept: String = "application/json",
+        timeoutMs: Int = 15_000,
+    ): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
         val conn = (URL("${ApiConfig.BASE_URL}$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty("Accept", "application/json")
+            readTimeout = timeoutMs
+            setRequestProperty("Accept", accept)
             if (token != null) setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 doOutput = true
-                setRequestProperty("Content-Type", "application/json")
+                if (contentType != null) setRequestProperty("Content-Type", contentType)
+                setFixedLengthStreamingMode(body.size)
             }
         }
-        if (body != null) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        if (body != null) conn.outputStream.use { it.write(body) }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
         conn.disconnect()
         if (code == 401 && token != null) {
             onSessionExpired?.invoke()
             throw SessionExpiredException()
         }
-        code to text
+        code to bytes
     }
 
     // ─── Session renewal ────────────────────────────────────────────────────
@@ -117,6 +141,11 @@ object TapcardApi {
     private fun errorFrom(bodyText: String, code: Int): String =
         runCatching { json.decodeFromString<ErrorResponse>(bodyText).error }.getOrNull()
             ?: "Server error ($code)"
+
+    private fun apiError(bodyText: String, code: Int): ApiException {
+        val err = runCatching { json.decodeFromString<ErrorResponse>(bodyText) }.getOrNull()
+        return ApiException(err?.error ?: "Server error ($code)", code, err?.connect == true)
+    }
 
     // ─── Auth ───────────────────────────────────────────────────────────────
 
@@ -209,10 +238,49 @@ object TapcardApi {
             ?: throw Exception("Malformed response")
     }
 
-    suspend fun updateCard(token: String, card: DigitalCard): Result<DigitalCard> = runCatching {
-        val (code, text) = request("PATCH", "/api/mobile/cards/${card.id}", token = token, body = card.toServerJson())
-        if (code !in 200..299) throw Exception(errorFrom(text, code))
+    /**
+     * Saves only the given fields of a published card (see [CardChanges]) and
+     * returns the card as the server now holds it.
+     */
+    suspend fun updateCard(token: String, id: String, changes: Map<String, String>): Result<DigitalCard> = runCatching {
+        val payload = buildJsonObject { changes.forEach { (k, v) -> put(k, v) } }.toString()
+        val (code, text) = request("PATCH", "/api/mobile/cards/$id", token = token, body = payload)
+        if (code !in 200..299) throw apiError(text, code)
         json.decodeFromString<CardResponse>(text).card?.toDigitalCard()
+            ?: throw Exception("Malformed response")
+    }
+
+    /**
+     * Puts the owner's LinkedIn profile photo on a card, through the server
+     * (it reads the LinkedIn sign-in connected on the website). Fails with an
+     * [ApiException] whose `connect` is set — "Connect your LinkedIn account
+     * first." — until that's done.
+     */
+    suspend fun importLinkedInPhoto(token: String, cardId: String): Result<DigitalCard> = runCatching {
+        val (code, text) = request("POST", "/api/mobile/cards/$cardId/linkedin-photo", token = token, body = "{}")
+        if (code !in 200..299) {
+            val err = apiError(text, code)
+            throw if (err.connect || err.message.orEmpty().contains("connect", ignoreCase = true)) {
+                ApiException(err.message.orEmpty(), code, connect = true)
+            } else {
+                err
+            }
+        }
+        json.decodeFromString<CardResponse>(text).card?.toDigitalCard()
+            ?: throw Exception("Malformed response")
+    }
+
+    /**
+     * LinkedIn's sign-in page for putting the LinkedIn photo on [cardId]: the app
+     * opens it in a Custom Tab, the server finishes the sign-in and sends the app
+     * back to `tapcard://linkedin?status=…`. 503 (`configured: false`) when
+     * LinkedIn isn't switched on on the server.
+     */
+    suspend fun linkedInConnectUrl(token: String, cardId: String): Result<String> = runCatching {
+        val payload = buildJsonObject { put("cardId", cardId) }.toString()
+        val (code, text) = request("POST", "/api/mobile/linkedin/connect", token = token, body = payload)
+        if (code !in 200..299) throw apiError(text, code)
+        json.decodeFromString<LinkedInConnectResponse>(text).url?.takeIf { it.isNotBlank() }
             ?: throw Exception("Malformed response")
     }
 
@@ -235,11 +303,14 @@ object TapcardApi {
         countryCode: String? = null,
         qrMode: String? = null,
         whatsappQr: String? = null,
+        contactTags: List<String>? = null,
     ): Result<UserSettings> = runCatching {
         val payload = buildJsonObject {
             if (countryCode != null) put("countryCode", countryCode)
             if (qrMode != null) put("qrMode", qrMode)
             if (whatsappQr != null) put("whatsappQr", whatsappQr)
+            // The whole ordered list; [] clears it.
+            if (contactTags != null) putJsonArray("contactTags") { contactTags.forEach { add(it) } }
         }.toString()
         val (code, text) = request("PATCH", "/api/mobile/settings", token = token, body = payload)
         if (code !in 200..299) throw Exception(errorFrom(text, code))
@@ -255,14 +326,14 @@ object TapcardApi {
     }
 
     suspend fun createContact(token: String, contact: Contact): Result<Contact> = runCatching {
-        val (code, text) = request("POST", "/api/mobile/contacts", token = token, body = contact.toServerJson())
+        val (code, text) = request("POST", "/api/mobile/contacts", token = token, body = contact.toServerJson(forUpdate = false))
         if (code !in 200..299) throw Exception(errorFrom(text, code))
         json.decodeFromString<ContactResponse>(text).contact?.toContact()
             ?: throw Exception("Malformed response")
     }
 
     suspend fun updateContact(token: String, contact: Contact): Result<Contact> = runCatching {
-        val (code, text) = request("PATCH", "/api/mobile/contacts/${contact.id}", token = token, body = contact.toServerJson())
+        val (code, text) = request("PATCH", "/api/mobile/contacts/${contact.id}", token = token, body = contact.toServerJson(forUpdate = true))
         if (code !in 200..299) throw Exception(errorFrom(text, code))
         json.decodeFromString<ContactResponse>(text).contact?.toContact()
             ?: throw Exception("Malformed response")
@@ -271,6 +342,38 @@ object TapcardApi {
     suspend fun deleteContact(token: String, id: String): Result<Unit> = runCatching {
         val (code, text) = request("DELETE", "/api/mobile/contacts/$id", token = token)
         if (code !in 200..299) throw Exception(errorFrom(text, code))
+    }
+
+    // ─── A contact's scanned card photo ─────────────────────────────────────────
+
+    /**
+     * Stores the contact's card photo on the server (a JPEG, long side ≤ 1600 px,
+     * 4 MB max). Returns its new `cardImageAt`.
+     */
+    suspend fun uploadCardImage(token: String, contactId: String, jpeg: ByteArray): Result<String> = runCatching {
+        val (code, bytes) = send(
+            "PUT", "/api/mobile/contacts/$contactId/card-image", token, jpeg, "image/jpeg", timeoutMs = 60_000,
+        )
+        val text = bytes.toString(Charsets.UTF_8)
+        if (code !in 200..299) throw apiError(text, code)
+        json.decodeFromString<CardImageResponse>(text).cardImageAt.orEmpty()
+    }
+
+    /** The contact's card photo, or null when it has none (404). */
+    suspend fun downloadCardImage(token: String, contactId: String): Result<ByteArray?> = runCatching {
+        val (code, bytes) = send(
+            "GET", "/api/mobile/contacts/$contactId/card-image", token, null, null, accept = "image/*", timeoutMs = 60_000,
+        )
+        when {
+            code == 404 -> null
+            code !in 200..299 -> throw apiError(bytes.toString(Charsets.UTF_8), code)
+            else -> bytes
+        }
+    }
+
+    suspend fun deleteCardImage(token: String, contactId: String): Result<Unit> = runCatching {
+        val (code, text) = request("DELETE", "/api/mobile/contacts/$contactId/card-image", token = token)
+        if (code !in 200..299 && code != 404) throw apiError(text, code)
     }
 
     // ─── Leads inbox (captured from your web cards) ─────────────────────────────
@@ -447,7 +550,13 @@ object TapcardApi {
     private data class OtpRequestResponse(val ok: Boolean = false, val isNewAccount: Boolean = false)
 
     @Serializable
-    private data class ErrorResponse(val error: String? = null)
+    private data class ErrorResponse(val error: String? = null, val connect: Boolean? = null)
+
+    @Serializable
+    private data class CardImageResponse(val cardImageAt: String? = null)
+
+    @Serializable
+    private data class LinkedInConnectResponse(val url: String? = null)
 
     @Serializable
     private data class AiResponse(val text: String? = null)
@@ -504,6 +613,7 @@ object TapcardApi {
         val address: String? = null,
         val notes: String? = null,
         val tags: String? = null,
+        val cardImageAt: String? = null,
     )
 
     @Serializable
@@ -612,7 +722,7 @@ object TapcardApi {
         put("companyLogo", companyLogo.trim())
         put("coverBanner", coverBanner.trim())
         put("theme", theme.ifBlank { "MODERN" })
-        put("accentColor", if (accentColor == ACCENT_AUTO) "" else toHexColor(accentColor))
+        put("accentColor", CardChanges.accentHex(accentColor))
     }.toString()
 
     private fun DigitalCard.toOnboardJson(): String = buildJsonObject {
@@ -636,18 +746,27 @@ object TapcardApi {
         address = address.orEmpty(),
         notes = notes.orEmpty(),
         tags = tags.orEmpty(),
+        cardImageAt = cardImageAt.orEmpty(),
     )
 
-    private fun Contact.toServerJson(): String = buildJsonObject {
+    /**
+     * A new contact sends the fields it has; an edit sends every field, empty
+     * ones as "", so clearing a field on the form clears it on the server.
+     * `tags` is always sent: removing a contact's last category must clear it.
+     */
+    private fun Contact.toServerJson(forUpdate: Boolean): String = buildJsonObject {
         put("name", name.trim())
-        if (company.isNotBlank()) put("company", company.trim())
-        if (position.isNotBlank()) put("position", position.trim())
-        if (email.isNotBlank()) put("email", email.trim())
-        if (phone.isNotBlank()) put("phone", phone.trim())
-        if (whatsapp.isNotBlank()) put("whatsapp", whatsapp.trim())
-        if (address.isNotBlank()) put("address", address.trim())
-        if (notes.isNotBlank()) put("notes", notes.trim())
-        if (tags.isNotBlank()) put("tags", tags.trim())
+        fun field(key: String, value: String) {
+            if (forUpdate || value.isNotBlank()) put(key, value.trim())
+        }
+        field("company", company)
+        field("position", position)
+        field("email", email)
+        field("phone", phone)
+        field("whatsapp", whatsapp)
+        field("address", address)
+        field("notes", notes)
+        put("tags", ContactTags.join(tagList))
     }.toString()
 
     private fun ServerLead.toLead() = Lead(
@@ -660,8 +779,6 @@ object TapcardApi {
         source = source ?: "card",
         createdAt = createdAt.orEmpty(),
     )
-
-    private fun toHexColor(argb: Long): String = "#%06X".format(argb and 0xFFFFFF)
 
     /** Empty or one of the web's legacy defaults means "match the design" (web: resolveAccent). */
     private fun parseHexColor(hex: String?): Long {

@@ -30,7 +30,9 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.tertiaryinfotech.tapcard.model.SessionDuration
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -111,7 +113,7 @@ fun SettingsScreen(vm: CardViewModel) {
     var showDesign by remember { mutableStateOf(false) }
     var showCountry by remember { mutableStateOf(false) }
     var showWhatsappQr by remember { mutableStateOf(false) }
-    var showFeedback by remember { mutableStateOf(false) }
+    var showDuration by remember { mutableStateOf(false) }
     var biometricError by remember { mutableStateOf<String?>(null) }
     val myCard = vm.cards.firstOrNull()
     // Pick up anything changed on the web since launch.
@@ -127,7 +129,24 @@ fun SettingsScreen(vm: CardViewModel) {
             contentPadding = PaddingValues(start = Spacing.page, end = Spacing.page, top = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(Spacing.section),
         ) {
-            item { ScreenTitle("Settings") }
+            item {
+                Column {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .tappable(vm::closeSettings),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    ScreenTitle("Settings")
+                }
+            }
             item { AccountCard(vm) { vm.cards.firstOrNull()?.let(vm::openCard) } }
 
             // Mobile-first: the everyday card + sharing choices live here, and
@@ -135,12 +154,31 @@ fun SettingsScreen(vm: CardViewModel) {
             item { SectionLabel("Your card") }
             item {
                 SettingsGroup {
+                    val banner = myCard?.coverBanner.orEmpty()
                     SettingRow(
                         title = "Card design",
-                        subtitle = myCard?.let { "${cardTheme(it.theme).label} · tap to change style & colour" }
-                            ?: "Create your card first",
+                        subtitle = when {
+                            myCard == null -> "Create your card first"
+                            // An uploaded or generated banner makes the design "Custom".
+                            banner.isNotBlank() -> "Custom · your own banner"
+                            else -> "${cardTheme(myCard.theme).label} · tap to change style & colour"
+                        },
                         icon = Icons.Filled.Palette,
                         tint = ColorPrivacy,
+                        trailing = if (banner.isNotBlank()) {
+                            {
+                                Text("Custom", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.width(8.dp))
+                                AsyncImage(
+                                    model = CardImages.model(banner),
+                                    contentDescription = "Your banner",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 34.dp, height = 22.dp)
+                                        .clip(RoundedCornerShape(5.dp)),
+                                )
+                            }
+                        } else null,
                     ) { if (myCard != null) showDesign = true else vm.scanForMyCard() }
                     RowDivider()
                     Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 16.dp)) {
@@ -250,7 +288,7 @@ fun SettingsScreen(vm: CardViewModel) {
                                 )
                                 Text(
                                     if (!vm.biometricEnabled && reason != null) reason
-                                    else "Tapcard locks when you leave the app and opens with your fingerprint or face.",
+                                    else "When your sign-in runs out, unlock with your fingerprint or face instead of signing in again.",
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -271,7 +309,23 @@ fun SettingsScreen(vm: CardViewModel) {
                                 },
                             )
                         }
+                        RowDivider()
+                        SettingRow(
+                            title = "Stay signed in",
+                            subtitle = vm.sessionDuration.label,
+                            icon = Icons.Filled.Timer,
+                            tint = ColorSync,
+                        ) { showDuration = true }
                     }
+                }
+                item {
+                    Text(
+                        securityFooter(vm.sessionDuration, vm.biometricEnabled),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                 }
             }
 
@@ -295,14 +349,6 @@ fun SettingsScreen(vm: CardViewModel) {
             item {
                 SettingsGroup {
                     SettingRow(
-                        title = "Insights",
-                        subtitle = "Views, taps and leads on your cards",
-                        icon = Icons.Filled.BarChart,
-                        tint = ColorInsights,
-                        onClick = vm::openAnalytics,
-                    )
-                    RowDivider()
-                    SettingRow(
                         title = "Share Tapcard",
                         subtitle = "Send your card link to anyone",
                         icon = Icons.Filled.Share,
@@ -320,13 +366,6 @@ fun SettingsScreen(vm: CardViewModel) {
                             ),
                         )
                     }
-                    RowDivider()
-                    SettingRow(
-                        title = "Send feedback",
-                        subtitle = "Message our support line on WhatsApp",
-                        icon = Icons.Filled.Forum,
-                        tint = ColorSync,
-                    ) { showFeedback = true }
                     RowDivider()
                     SettingRow(title = "Help & support", icon = Icons.Filled.HelpOutline, tint = ColorHelp) {
                         context.launchSafely(
@@ -373,37 +412,9 @@ fun SettingsScreen(vm: CardViewModel) {
                 }
             }
 
-            item { SectionLabel("About") }
-            item {
-                SettingsGroup {
-                    SettingRow(
-                        title = "Tapcard",
-                        subtitle = "Turns a paper business card into a live digital card: scan it on your phone, " +
-                            "pick one of 20 designs, share it by link, QR or NFC, and keep contacts, " +
-                            "follow-ups and analytics in one place.",
-                        icon = Icons.Filled.CreditCard,
-                        tint = BrandBlue,
-                        showChevron = false,
-                        onClick = {},
-                    )
-                    RowDivider()
-                    SettingRow(
-                        title = "Tertiary Infotech Academy Pte Ltd",
-                        subtitle = "tertiaryinfotech.com",
-                        icon = Icons.Filled.Public,
-                        tint = ColorNeutral,
-                    ) {
-                        context.launchSafely(
-                            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tertiaryinfotech.com")),
-                            "No browser available",
-                        )
-                    }
-                }
-            }
-
             item {
                 Text(
-                    "Tapcard · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    "About Tapcard, its version and feedback are on the About tab.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
@@ -419,6 +430,7 @@ fun SettingsScreen(vm: CardViewModel) {
         CardDesignSheet(
             card = myCard,
             onApply = { theme, accent -> vm.updateCardDesign(myCard, theme, accent) },
+            onPickTemplate = { theme -> vm.pickTemplate(myCard, theme) },
             onRemoveBanner = {
                 vm.updateCardInPlace(myCard, myCard.copy(coverBanner = ""))
             },
@@ -434,7 +446,35 @@ fun SettingsScreen(vm: CardViewModel) {
         )
     }
 
-    if (showFeedback) FeedbackDialog(onDismiss = { showFeedback = false })
+    if (showDuration) {
+        AlertDialog(
+            onDismissRequest = { showDuration = false },
+            title = { Text("Stay signed in") },
+            text = {
+                Column {
+                    SessionDuration.entries.forEach { option ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .tappable {
+                                    vm.chooseSessionDuration(option)
+                                    showDuration = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(option.label, Modifier.weight(1f), fontSize = 15.sp)
+                            if (option == vm.sessionDuration) {
+                                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = BrandBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDuration = false }) { Text("Close") } },
+        )
+    }
 
     biometricError?.let { message ->
         AlertDialog(
@@ -551,6 +591,7 @@ private fun SettingRow(
     tint: Color = ColorNeutral,
     danger: Boolean = false,
     showChevron: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val accent = if (danger) DangerRed else tint
@@ -570,6 +611,10 @@ private fun SettingRow(
                 Spacer(Modifier.height(1.dp))
                 Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+        trailing?.let {
+            Spacer(Modifier.width(8.dp))
+            it()
         }
         if (showChevron) {
             Icon(
@@ -603,9 +648,11 @@ private fun SettingIcon(icon: ImageVector, tint: Color) {
 private fun CardDesignSheet(
     card: DigitalCard,
     onApply: (String, Long) -> Unit,
+    onPickTemplate: (String) -> Unit,
     onRemoveBanner: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val customBanner = card.coverBanner.takeIf { it.isNotBlank() }
     var theme by remember(card.id) { mutableStateOf(card.theme) }
     var accent by remember(card.id) { mutableStateOf(card.accentColor) }
     ModalBottomSheet(
@@ -629,17 +676,27 @@ private fun CardDesignSheet(
             )
             Spacer(Modifier.height(16.dp))
             CardFace(card.copy(theme = theme, accentColor = accent))
-            if (card.coverBanner.isNotBlank()) {
+            if (customBanner != null) {
                 TextButton(onClick = onRemoveBanner) {
                     Text("Use the design's banner instead", color = DangerRed, fontSize = 13.sp)
                 }
             }
             Spacer(Modifier.height(20.dp))
-            SectionLabel("Style")
+            SectionLabel(if (customBanner != null) "Design · custom" else "Design · 20 templates")
             Spacer(Modifier.height(8.dp))
-            ThemeGrid(selected = theme) {
+            ThemeGrid(selected = theme, customBanner = customBanner) {
                 theme = it
-                onApply(theme, accent)
+                // A template on a card with its own banner switches to the
+                // template's artwork: banner cleared and theme set in one save.
+                if (customBanner != null) onPickTemplate(it) else onApply(theme, accent)
+            }
+            if (customBanner != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Your own banner is on the card. Pick a template to use its artwork instead.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Spacer(Modifier.height(18.dp))
             SectionLabel("Colour scheme")
@@ -734,55 +791,12 @@ private fun AppearancePicker(selected: Appearance, onSelect: (Appearance) -> Uni
     }
 }
 
-/**
- * Feedback — a title and a message, sent to the Tertiary Infotech WhatsApp
- * Business line. The wa.me link works whether or not WhatsApp is installed.
- */
-@Composable
-private fun FeedbackDialog(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    var title by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Feedback") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Title") },
-                    placeholder = { Text("What's this about?") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = message,
-                    onValueChange = { message = it },
-                    label = { Text("Message") },
-                    minLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    "Opens WhatsApp to our support line, +65 8866 6375.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = title.isNotBlank() || message.isNotBlank(),
-                onClick = {
-                    val body = "Tapcard feedback — ${title.trim()}\n\n${message.trim()}"
-                    context.launchSafely(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/6588666375?text=" + Uri.encode(body))),
-                        "No app available to open WhatsApp",
-                    )
-                    onDismiss()
-                },
-            ) { Text("Send via WhatsApp") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+/** The Security footer: how long a sign-in lasts and what happens after (as on iOS). */
+private fun securityFooter(duration: SessionDuration, biometric: Boolean): String {
+    val how = if (biometric) "unlock with your fingerprint or face"
+    else "sign in again with an email code, Google or your password"
+    if (duration == SessionDuration.ALWAYS) {
+        return "Each time you open Tapcard, or come back after a minute away, you $how."
+    }
+    return "Tapcard stays signed in for ${duration.label}. After that you $how."
 }

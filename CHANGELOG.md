@@ -3,6 +3,78 @@
 All notable changes to Tapcard (Android) are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com).
 
+## [1.7.0] — 2026-12-04 · versionCode 7
+
+Brings the Android app level with iOS 1.7.0 (and the 1.6.9 fix).
+
+### Added
+- **About tab** in place of the Settings tab: the app icon, name, version, what
+  Tapcard does, the developer (Tertiary Infotech Academy Pte Ltd), the website and
+  the privacy policy. Its **Feedback** form takes a Title ("A short subject") and a
+  Message, then **Send via WhatsApp** (+65 8866 6375) or **Send via Email**
+  (enquiry@tertiaryinfotech.com, subject "Tapcard feedback: <title>"); the app
+  version is added to the note. About and Feedback are no longer in Settings.
+- **Settings gear on every tab** (Cards, Contacts, Planner, Analytics, About).
+  Tabs are now Cards, Contacts, Planner, Analytics and About, as on iOS; scanning
+  opens from the camera buttons on Cards and Contacts.
+- **The scanned business card is shown on the contact**: at the top of the
+  contact's form (tap for full screen, pinch to zoom) and as a thumbnail in the
+  Contacts list. It is stored with your Tapcard account
+  (`/api/mobile/contacts/{id}/card-image`), so it is there on a new phone, on iOS
+  and on the website; this phone keeps a copy. A failed upload is retried on the
+  next Contacts refresh.
+- **Stay signed in** (Settings → Security): every time you open the app, or 3,
+  7 (default) or 30 days. When it runs out you unlock with your fingerprint or
+  face, or sign in again. With biometric unlock on, the app now asks only when the
+  time is up; people who already used it start on "Every time" until they choose.
+- **Categories for contacts**: Work, Personal, Business, Clients and Investors, or
+  your own. Tap categories on a contact's form ("New" adds one), filter Contacts
+  with the category bar, and add, rename, reorder or delete them (the slider
+  button). Renaming or deleting updates every contact in it. The list syncs with
+  your account (`contactTags`), so the web and iOS show the same.
+- **The contact form** has Person (Name, Position), Company (Company name, Office
+  no., Website with an open button), Reach them (Email, Mobile, WhatsApp with "Same
+  as mobile", LinkedIn, Address), Categories and **Opportunities** (the notes;
+  details a re-scan replaced are listed under it). It replaces the old add/edit
+  dialogs.
+- **Call, WhatsApp and Email buttons** at the top of a contact; long-press a
+  contact in the list for the same. Call asks mobile or office when both are set;
+  WhatsApp opens a chat with the WhatsApp number, or the mobile.
+- **WhatsApp fills itself in from the mobile** (never the office line): on scanned
+  cards, new and edited contacts, and once on your own card (clearing it afterwards
+  is respected).
+- **Profile photo button on your card** (Cards tab): Use my LinkedIn photo, Choose
+  photo, Paste image URL or Remove, saved straight to the card. "Use my LinkedIn
+  photo" signs in to LinkedIn inside the app (a Custom Tab) the first time and
+  comes straight back (`tapcard://linkedin`); after that it works in one tap. If
+  LinkedIn isn't switched on yet, the app says so and offers Choose photo. A card
+  with no photo tries the LinkedIn photo quietly, at most once a day.
+- **Custom designs are shown as Custom**: a card with its own banner reads
+  "Custom" (with a thumbnail) in Settings → Card design, and the design grid leads
+  with a selected "Custom" tile. Picking a template switches back to its artwork in
+  one save.
+
+### Changed
+- **Scanning someone you already have updates them instead of adding a
+  duplicate.** A capture is matched against your contacts and leads by email, then
+  phone, then full name (a saved contact beats a lead). The match opens with the
+  new details filled in and the replaced values kept under Opportunities; "Save as
+  a new contact instead" is there when the match is wrong. A matched lead moves into
+  Contacts. QR scans and "Save" on a lead check for duplicates too.
+- **Analytics is a tab**: Views, Taps, Leads and Contacts tiles, a "Last 30 days"
+  row with the same four, views/taps/leads per card, and events by the server's
+  names.
+
+### Fixed
+- **A card save no longer blanks fields it did not touch** (iOS 1.6.9). Saves sent
+  the whole card, so a copy missing the photo or LinkedIn link erased them on the
+  server. A save now sends only the fields that changed, and two saves in a row keep
+  each other's result.
+- A degree or abbreviation on a card ("Grad.Dip", "B.Sc", "Pte.Ltd") is no longer
+  read as the website; a website needs http, www. or a real domain ending. Websites
+  such as abc.com.sg are read whole.
+- Removing a contact's last category now clears it on the server.
+
 ## [1.6.8] — 2026-11-19 · versionCode 6
 
 Brings the Android app level with iOS 1.6.8. The version number jumps from 1.4
