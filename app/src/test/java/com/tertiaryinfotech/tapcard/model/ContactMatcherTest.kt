@@ -93,4 +93,32 @@ class ContactMatcherTest {
         assertEquals("Met at expo\nInterested in AI training", merged.opportunities)
         assertEquals(listOf("Opportunities"), changes)
     }
+
+    // ─── Update from a photo or screenshot ──────────────────────────────────
+
+    private val natalie = Contact(id = "c9", name = "Natalie Oh", company = "KWONG WAI SHIU HOSPITAL", phone = "6422 1300")
+
+    @Test fun mergeKeepsTheNumberWhenTheCaptureHasAFragment() {
+        val (merged, changes) = natalie.merged(Contact(name = "Natalie Oh", phone = "21300"), cc, day)
+        assertEquals("6422 1300", merged.phone)
+        assertFalse("Phone" in changes)
+        // Nor a shorter end of it that still has 7 digits.
+        assertEquals("+65 6422 1300", Contact(phone = "+65 6422 1300").merged(Contact(phone = "4221300"), cc, day).first.phone)
+    }
+
+    @Test fun pictureUpdateFillsTheEmailAndKeepsThePhoneAndName() {
+        val captured = Contact(name = "Natalie O.", email = "natalie_oh@kwsh.org.sg", phone = "21300")
+        val (updated, changes) = natalie.updatedFromPicture(captured, cc, day)
+        assertEquals("c9", updated.id)
+        assertEquals("natalie_oh@kwsh.org.sg", updated.email)
+        assertEquals("6422 1300", updated.phone)
+        assertEquals("Natalie Oh", updated.name)
+        assertEquals("KWONG WAI SHIU HOSPITAL", updated.company)
+        assertEquals(listOf("Email"), changes)
+    }
+
+    @Test fun pictureUpdateWithNothingNew() {
+        val (_, changes) = natalie.updatedFromPicture(Contact(name = "Natalie Oh", phone = "6422 1300"), cc, day)
+        assertTrue(changes.isEmpty())
+    }
 }

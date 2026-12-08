@@ -3,6 +3,37 @@
 All notable changes to Tapcard (Android) are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com).
 
+## [1.8.1] — 2026-12-08 · versionCode 9
+
+### What's new
+- Update a contact from a photo or screenshot: a new email, phone or other details fill the open form.
+- A misread number no longer replaces a contact's phone.
+- Signature, screenshot and card capture are in the camera menu at the top of Contacts.
+
+### Added
+- **Update from a photo or screenshot** on the contact form (new and saved
+  contacts), under the title: **Take a photo** (full frame, as for a signature
+  photo), **Choose a screenshot**, or **Paste** when the clipboard holds an
+  image. The picture is read by the signature reader (your own emails left
+  out) and merged into the open form: new values win, replaced ones go to the
+  notes' history, the contact keeps its name and card photo, and nothing is
+  saved until **Save**. A line says what changed ("Updated Email, Mobile from
+  the photo — check and Save.") or "Nothing new found in the picture."
+
+### Changed
+- Contacts' ways to capture someone moved into the top bar's camera menu
+  ("Capture a contact"): **Scan a business card**, **Photo of an email
+  signature**, **Choose a screenshot** and **Paste a screenshot** (when the
+  clipboard holds an image). The "Scan a card" button and the "Add from a
+  signature or screenshot" row are gone from the list.
+
+### Fixed
+- A fragment of a number ("21300") replaced a contact's phone ("6422 1300").
+  The signature reader now drops a mobile, office or WhatsApp number with
+  fewer than 7 digits or whose digits aren't in the picture's text, and a
+  merge never replaces a number with one under 7 digits or with just the end
+  of the old one.
+
 ## [1.8.0] — 2026-12-08 · versionCode 8
 
 ### What's new

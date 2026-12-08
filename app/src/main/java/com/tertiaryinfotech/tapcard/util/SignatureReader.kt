@@ -51,6 +51,27 @@ object SignatureReader {
         // WhatsApp is the mobile, never the office or direct line (a landline).
         val mobile = card.phone.trim()
         val whatsapp = mobile.takeIf { it.count(Char::isDigit) >= 6 && !PhoneNumber.isLikelyLandline(it, countryCode) }
-        return contact.copy(whatsapp = whatsapp.orEmpty())
+        return dropUnseenPhones(contact.copy(whatsapp = whatsapp.orEmpty()), rawLines)
+    }
+
+    /**
+     * Clears a mobile, office or WhatsApp number that can't be right: fewer
+     * than 7 digits, or digits that aren't in the picture's text (all its
+     * digits run together), so a fragment like "21300" never stands in for
+     * "6422 1300".
+     */
+    fun dropUnseenPhones(contact: Contact, rawLines: List<String>): Contact {
+        val seen = rawLines.joinToString("").filter(Char::isDigit)
+        fun keep(number: String): String {
+            val digits = number.filter(Char::isDigit)
+            return if (digits.length >= 7 && seen.contains(digits)) number else ""
+        }
+        val notes = ContactNotes.parse(contact.notes)
+        val office = notes.office.takeIf { it.isBlank() } ?: keep(notes.office)
+        return contact.copy(
+            phone = contact.phone.takeIf { it.isBlank() } ?: keep(contact.phone),
+            whatsapp = contact.whatsapp.takeIf { it.isBlank() } ?: keep(contact.whatsapp),
+            notes = if (office == notes.office) contact.notes else notes.copy(office = office).composed,
+        )
     }
 }

@@ -178,6 +178,35 @@ private fun sameValue(a: String, b: String, kind: FieldKind, countryCode: String
 }
 
 /**
+ * True when [new] is no number to replace [old] with: fewer than 7 digits, or
+ * only the end of the old number ("21300" of "6422 1300").
+ */
+internal fun isPhoneFragment(new: String, old: String): Boolean {
+    val n = new.filter(Char::isDigit)
+    val o = old.filter(Char::isDigit)
+    return n.length < 7 || (n.length < o.length && o.endsWith(n))
+}
+
+/**
+ * The open contact form updated from a photo or screenshot of the same
+ * person ("Update from a photo or screenshot"): the same merge as a re-scan,
+ * except this contact keeps its name, and the picture's leftover text isn't
+ * added to the notes. Returns the updated contact and the changed fields' labels.
+ */
+fun Contact.updatedFromPicture(
+    captured: Contact,
+    countryCode: String,
+    day: String = ContactMatcher.today(),
+): Pair<Contact, List<String>> {
+    val read = ContactNotes.parse(captured.notes)
+    val incoming = captured.copy(
+        name = if (name.isNotBlank()) "" else captured.name,
+        notes = read.copy(opportunities = "", history = emptyList()).composed,
+    )
+    return merged(incoming, countryCode, day)
+}
+
+/**
  * This record updated with a new capture of the same person. Fields the
  * capture adds or changes take the new value; replaced values are kept in the
  * notes, dated ([day]). Tags and the record's id are kept. Returns the merged
@@ -203,6 +232,8 @@ fun Contact.merged(
             }
             continue
         }
+        // A misread fragment ("21300" for "6422 1300") never replaces a number.
+        if (field.kind == FieldKind.PHONE && old.isNotEmpty() && isPhoneFragment(new, old)) continue
         if (old.isNotEmpty()) previous += "${field.label}: $old"
         result = field.set(result, new)
         changes += field.label

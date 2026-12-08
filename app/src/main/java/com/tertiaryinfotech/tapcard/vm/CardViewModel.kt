@@ -24,6 +24,7 @@ import com.tertiaryinfotech.tapcard.model.SessionDuration
 import com.tertiaryinfotech.tapcard.model.Task
 import com.tertiaryinfotech.tapcard.model.UserSettings
 import com.tertiaryinfotech.tapcard.model.tagList
+import com.tertiaryinfotech.tapcard.model.updatedFromPicture
 import com.tertiaryinfotech.tapcard.model.withTags
 import com.tertiaryinfotech.tapcard.net.ApiConfig
 import com.tertiaryinfotech.tapcard.net.ApiException
@@ -759,6 +760,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         contactRestored = false
         contactFromScan = fromScan
         contactFormReturn = returnTo
+        contactPictureNote = null
         learnTags(listOf(start))
         screen = AppScreen.CONTACT_REVIEW
     }
@@ -785,6 +787,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearContactForm() {
+        contactPictureNote = null
         contactRestored = false
         contactDraft = Contact()
         contactDetails = ContactNotes()
@@ -1654,9 +1657,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
                 alertFailure("Couldn't read the picture", it, "Try another picture.")
                 return@launch
             }
-            // Your addresses (account, your cards) are the To/Cc of an email, never the sender.
-            val ownEmails = (listOfNotNull(authUserEmail) + cards.map { it.email }).filter { it.isNotBlank() }.toSet()
-            val captured = SignatureReader.contact(text.getOrDefault("").lines(), settings.countryCode, ownEmails)
+            val captured = SignatureReader.contact(text.getOrDefault("").lines(), settings.countryCode, ownEmails())
             val (known, knownLeads) = matchingPool(includeLeads = true)
             val draft = ContactMatcher.draft(captured, known, knownLeads, settings.countryCode)
             val matchedId = draft.contact.id
@@ -1665,6 +1666,49 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             isReadingScreenshot = false
             openContactForm(draft.contact, draft.merge, null, returnTo = AppScreen.CONTACTS, fromScan = true)
             contactPhotoIsBanner = !hasPhoto && captured != Contact()
+        }
+    }
+
+    /** "Update from a photo or screenshot" on the contact form is reading a picture. */
+    var isReadingContactPicture by mutableStateOf(false)
+        private set
+    /** What that update did: "Updated Email, Mobile from the photo — check and Save." */
+    var contactPictureNote by mutableStateOf<String?>(null)
+        private set
+
+    /** Your addresses (account, your cards): the To/Cc of an email, never the contact's. */
+    private fun ownEmails(): Set<String> =
+        (listOfNotNull(authUserEmail) + cards.map { it.email }).filter { it.isNotBlank() }.toSet()
+
+    /**
+     * The open contact form updated from a photo or screenshot of the same
+     * person: read like a signature screenshot, then merged into the form
+     * (new values win, replaced ones go to the notes' history). The name and
+     * card photo stay; nothing is saved until Save.
+     */
+    fun updateContactFromPicture(uri: Uri) {
+        if (isReadingContactPicture) return
+        isReadingContactPicture = true
+        contactPictureNote = null
+        viewModelScope.launch {
+            val text = runCatching { withContext(Dispatchers.Default) { CardScanner.recognize(getApplication(), uri) } }
+            isReadingContactPicture = false
+            text.exceptionOrNull()?.let {
+                alertFailure("Couldn't read the picture", it, "Try another picture.")
+                return@launch
+            }
+            if (screen != AppScreen.CONTACT_REVIEW) return@launch
+            val read = SignatureReader.contact(text.getOrDefault("").lines(), settings.countryCode, ownEmails())
+            val base = contactDraft.copy(notes = contactDetails.composed)
+            val (updated, changes) = base.updatedFromPicture(read, settings.countryCode)
+            contactDraft = updated
+            contactDetails = ContactNotes.parse(updated.notes)
+            contactPictureNote = if (changes.isEmpty()) {
+                "Nothing new found in the picture."
+            } else {
+                val labels = changes.map { when (it) { "Phone" -> "Mobile"; "Office" -> "Office no."; else -> it } }
+                "Updated ${labels.joinToString(", ")} from the photo — check and Save."
+            }
         }
     }
 

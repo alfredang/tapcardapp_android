@@ -15,8 +15,8 @@ android {
         applicationId = "com.tertiaryinfotech.tapcardapp"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.8.0"
+        versionCode = 9
+        versionName = "1.8.1"
 
         vectorDrawables { useSupportLibrary = true }
     }

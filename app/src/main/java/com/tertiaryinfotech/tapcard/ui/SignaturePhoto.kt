@@ -1,6 +1,7 @@
 package com.tertiaryinfotech.tapcard.ui
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -29,17 +30,20 @@ import java.io.File
  * The app declares CAMERA (for the live card scanner), so the system camera
  * intent needs that permission granted first; it is asked for here.
  *
+ * [onTaken] gets the photo: a new contact by default, or the open contact
+ * form's "Update from a photo or screenshot".
+ *
  * Returns the action to run from a button.
  */
 @Composable
-fun rememberSignaturePhoto(vm: CardViewModel): () -> Unit {
+fun rememberSignaturePhoto(vm: CardViewModel, onTaken: (Uri) -> Unit = vm::importScreenshot): () -> Unit {
     val context = LocalContext.current
     var pending by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         val uri = pending
         pending = null
-        if (taken && uri != null) vm.importScreenshot(uri)
+        if (taken && uri != null) onTaken(uri)
     }
 
     fun launchCamera() {
@@ -71,4 +75,16 @@ private fun newSignaturePhotoUri(context: Context): Uri {
     val dir = File(context.cacheDir, "share").apply { mkdirs() }
     val file = File(dir, "signature-${System.nanoTime()}.jpg")
     return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}
+
+/** The clipboard holds an image (a copied screenshot). Reads only its type, so no paste notice. */
+internal fun clipboardHasImage(context: Context): Boolean {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+    return runCatching { clipboard.primaryClipDescription?.hasMimeType("image/*") == true }.getOrDefault(false)
+}
+
+/** The image on the clipboard, read only when Paste is tapped. */
+internal fun clipboardImageUri(context: Context): Uri? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    return runCatching { clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri }.getOrNull()
 }

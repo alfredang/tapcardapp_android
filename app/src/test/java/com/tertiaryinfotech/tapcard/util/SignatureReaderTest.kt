@@ -102,6 +102,23 @@ class SignatureReaderTest {
         assertEquals("6422 1300", draft.contact.phone)
     }
 
+    /** A number the picture doesn't show, or a fragment of one, is dropped. */
+    @Test fun readerDropsAPhoneNotInTheText() {
+        val lines = listOf("Natalie Oh", "DID: 6422 1300")
+        val c = Contact(
+            name = "Natalie Oh",
+            phone = "9123 4567",       // not in the picture
+            whatsapp = "21300",        // too short
+            notes = ContactNotes(office = "6422 1300").composed,
+        )
+        val cleaned = SignatureReader.dropUnseenPhones(c, lines)
+        assertEquals("", cleaned.phone)
+        assertEquals("", cleaned.whatsapp)
+        assertEquals("6422 1300", ContactNotes.parse(cleaned.notes).office)
+        // The signature's own numbers stay.
+        assertEquals("6422 1300", SignatureReader.contact(ocr).phone)
+    }
+
     @Test fun signatureLinesDropTheMessageAndRepeats() {
         val lines = CardParser.signatureLines(
             listOf(

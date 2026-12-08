@@ -1,5 +1,16 @@
 package com.tertiaryinfotech.tapcard.ui
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Screenshot
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
@@ -209,6 +220,10 @@ fun ContactReviewScreen(vm: CardViewModel) {
             } else if (vm.contactFromScan && merge == null && contact == Contact()) {
                 Notice("Nothing could be read from that scan. Fill the details in by hand, or go back and scan again.")
             }
+
+            // Fill in a new email, phone… from a photo or screenshot of the same
+            // person, into this form (saved only with Save).
+            PictureUpdateRow(vm)
 
             shownPhoto?.let { bitmap ->
                 Image(
@@ -423,6 +438,87 @@ internal fun webUrl(raw: String): String? {
     val full = if (text.lowercase().startsWith("http")) text else "https://$text"
     val host = runCatching { android.net.Uri.parse(full).host }.getOrNull() ?: return null
     return if (host.contains(".")) full else null
+}
+
+/**
+ * "Update from a photo or screenshot": take a photo (full frame, like a
+ * signature photo), choose a screenshot, or paste one; read with the
+ * signature reader and merged into the open form. A line below says what changed.
+ */
+@Composable
+private fun PictureUpdateRow(vm: CardViewModel) {
+    val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
+    var clipboardHasImage by remember { mutableStateOf(false) }
+    val takePhoto = rememberSignaturePhoto(vm, onTaken = vm::updateContactFromPicture)
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.updateContactFromPicture(uri)
+    }
+    val reading = vm.isReadingContactPicture
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(BrandBlue.copy(alpha = 0.10f))
+                    .border(1.dp, BrandBlue.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                    .tappable {
+                        if (!reading) {
+                            clipboardHasImage = clipboardHasImage(context)
+                            menuOpen = true
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (reading) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = BrandBlue, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Screenshot, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (reading) "Reading the picture…" else "Update from a photo or screenshot",
+                        color = BrandBlue,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
+                    Text("Fills in a new email, phone or other details", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                }
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Take a photo") },
+                    leadingIcon = { Icon(Icons.Filled.PhotoCamera, contentDescription = null) },
+                    onClick = { menuOpen = false; takePhoto() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Choose a screenshot") },
+                    leadingIcon = { Icon(Icons.Filled.Screenshot, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                )
+                if (clipboardHasImage) {
+                    DropdownMenuItem(
+                        text = { Text("Paste") },
+                        leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            clipboardImageUri(context)?.let(vm::updateContactFromPicture)
+                        },
+                    )
+                }
+            }
+        }
+        vm.contactPictureNote?.let { note ->
+            Text(note, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+    }
 }
 
 @Composable

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -142,24 +143,17 @@ fun ContactsScreen(vm: CardViewModel) {
                     IconButton(onClick = shareMyCard) {
                         Icon(Icons.Filled.Share, contentDescription = "Share my card", tint = MaterialTheme.colorScheme.onSurface)
                     }
-                    IconButton(onClick = vm::startScan) {
-                        Icon(Icons.Filled.DocumentScanner, contentDescription = "Scan a business card", tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    IconButton(onClick = { vm.openContactForm() }) {
-                        Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact", tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CaptureButton("Scan a card", Icons.Filled.DocumentScanner, Modifier.fillMaxWidth(), onClick = vm::startScan)
-                    SignatureCaptureRow(
+                    CaptureMenu(
+                        onScanCard = vm::startScan,
                         onPhoto = photographSignature,
                         onScreenshot = {
                             pickScreenshot.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
+                        onPaste = vm::importScreenshot,
                     )
+                    IconButton(onClick = { vm.openContactForm() }) {
+                        Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact", tint = MaterialTheme.colorScheme.onSurface)
+                    }
                 }
             }
 
@@ -223,66 +217,52 @@ fun ContactsScreen(vm: CardViewModel) {
     if (showTagManager) TagManagerSheet(vm) { showTagManager = false }
 }
 
-/** "Scan a card": capture someone from their paper business card. */
-@Composable
-private fun CaptureButton(text: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(BrandBlue.copy(alpha = 0.10f))
-            .border(1.dp, BrandBlue.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-            .tappable(onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(19.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(text, color = BrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
-    }
-}
-
 /**
- * "Add from a signature or screenshot": photograph an email signature on a
- * screen or paper (first), or pick a screenshot. Both are read by the
- * signature reader, not the business-card scan.
+ * The top bar's camera: a menu of the ways to capture someone — their
+ * business card, a photo of their email signature (on a screen or paper), a
+ * screenshot from Photos, or one on the clipboard. The clipboard is checked
+ * for an image when the menu opens and read only when Paste is tapped.
  */
 @Composable
-private fun SignatureCaptureRow(onPhoto: () -> Unit, onScreenshot: () -> Unit) {
-    var menuOpen by remember { mutableStateOf(false) }
+private fun CaptureMenu(
+    onScanCard: () -> Unit,
+    onPhoto: () -> Unit,
+    onScreenshot: () -> Unit,
+    onPaste: (Uri) -> Unit,
+) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    var canPaste by remember { mutableStateOf(false) }
     Box {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(BrandBlue.copy(alpha = 0.10f))
-                .border(1.dp, BrandBlue.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                .tappable { menuOpen = true }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.Screenshot, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Add from a signature or screenshot", color = BrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text(
-                    "Photograph an email signature, or pick a screenshot",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                )
-            }
+        IconButton(onClick = { canPaste = clipboardHasImage(context); open = true }) {
+            Icon(Icons.Filled.DocumentScanner, contentDescription = "Capture a contact", tint = MaterialTheme.colorScheme.onSurface)
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
-                text = { Text("Take a photo of a signature") },
+                text = { Text("Scan a business card") },
+                leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
+                onClick = { open = false; onScanCard() },
+            )
+            DropdownMenuItem(
+                text = { Text("Photo of an email signature") },
                 leadingIcon = { Icon(Icons.Filled.PhotoCamera, contentDescription = null) },
-                onClick = { menuOpen = false; onPhoto() },
+                onClick = { open = false; onPhoto() },
             )
             DropdownMenuItem(
                 text = { Text("Choose a screenshot") },
                 leadingIcon = { Icon(Icons.Filled.Screenshot, contentDescription = null) },
-                onClick = { menuOpen = false; onScreenshot() },
+                onClick = { open = false; onScreenshot() },
             )
+            if (canPaste) {
+                DropdownMenuItem(
+                    text = { Text("Paste a screenshot") },
+                    leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null) },
+                    onClick = {
+                        open = false
+                        clipboardImageUri(context)?.let(onPaste)
+                    },
+                )
+            }
         }
     }
 }
