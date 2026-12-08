@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- ===== Microphone (say an opportunity or an appointment; on-device speech recognition) ===== -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
     <!-- ===== Biometrics (optional fingerprint / face app lock, Settings → Security) ===== -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
@@ -26,6 +30,10 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.DIAL" />
+        </intent>
+        <!-- SpeechRecognizer needs to see the system recognition service (Android 11+). -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
         <intent>
             <action android:name="android.intent.action.SENDTO" />
@@ -52,6 +60,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Launcher shortcuts: "Add opportunity" / "Set appointment" open the Planner, listening. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+            <!-- A screenshot shared from another app (an email signature) → a new contact. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
             </intent-filter>
             <!-- Back from the LinkedIn sign-in (profile photo): tapcard://linkedin?status=ok|cancelled|error -->
             <intent-filter>

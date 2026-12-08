@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the Tapcard icon: speak an opportunity or an appointment.
+     Debug build copy: same as src/main, for the ".debug" package. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="add_opportunity"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_opportunity_short"
+        android:shortcutLongLabel="@string/shortcut_opportunity_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="tapcard://planner?voice=opportunity"
+            android:targetPackage="com.tertiaryinfotech.tapcardapp.debug"
+            android:targetClass="com.tertiaryinfotech.tapcard.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="set_appointment"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_appointment_short"
+        android:shortcutLongLabel="@string/shortcut_appointment_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="tapcard://planner?voice=appointment"
+            android:targetPackage="com.tertiaryinfotech.tapcardapp.debug"
+            android:targetClass="com.tertiaryinfotech.tapcard.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -27,3 +27,6 @@ keystore.properties
 .env
 .env.*
 .kotlin/
+
+# Python bytecode
+__pycache__/

@@ -38,6 +38,8 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Apartment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
@@ -56,7 +58,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -83,11 +87,15 @@ import androidx.compose.ui.window.DialogProperties
 import com.tertiaryinfotech.tapcard.model.Contact
 import com.tertiaryinfotech.tapcard.model.ContactMerge
 import com.tertiaryinfotech.tapcard.model.ContactTags
+import com.tertiaryinfotech.tapcard.model.Opportunities
+import com.tertiaryinfotech.tapcard.model.Task
 import com.tertiaryinfotech.tapcard.model.hasTag
 import com.tertiaryinfotech.tapcard.model.tagList
 import com.tertiaryinfotech.tapcard.model.withTags
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
+import com.tertiaryinfotech.tapcard.util.ContactBanner
 import com.tertiaryinfotech.tapcard.vm.CardViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -123,6 +131,21 @@ fun ContactReviewScreen(vm: CardViewModel) {
             }.getOrNull()
         }
     }
+
+    // A screenshot has no paper card: its banner follows the fields as they change.
+    val banner by produceState<Bitmap?>(null, vm.contactPhotoIsBanner, contact, details) {
+        if (!vm.contactPhotoIsBanner) {
+            value = null
+            return@produceState
+        }
+        delay(if (value == null) 0 else 250)
+        value = withContext(Dispatchers.Default) { runCatching { ContactBanner.render(contact, details) }.getOrNull() }
+    }
+    val shownPhoto = if (vm.contactPhotoIsBanner) banner else photo
+    var editingTask by remember { mutableStateOf<OpportunityForm?>(null) }
+    var editingAppt by remember { mutableStateOf<AppointmentForm?>(null) }
+    val saved = contact.id.isNotBlank()
+    LaunchedEffect(contact.id) { if (contact.id.isNotBlank()) vm.refreshPlanner() }
 
     val links = ContactLinks(contact, vm.settings.countryCode, office = details.office)
     val title = when {
@@ -187,7 +210,7 @@ fun ContactReviewScreen(vm: CardViewModel) {
                 Notice("Nothing could be read from that scan. Fill the details in by hand, or go back and scan again.")
             }
 
-            photo?.let { bitmap ->
+            shownPhoto?.let { bitmap ->
                 Image(
                     bitmap.asImageBitmap(),
                     contentDescription = "Business card — tap to enlarge",
@@ -201,7 +224,10 @@ fun ContactReviewScreen(vm: CardViewModel) {
                 )
             }
 
-            merge?.let { MergeBanner(it, hasPhoto = scanned != null, onKeepSeparate = vm::keepContactSeparate) }
+            if (vm.contactPhotoIsBanner) {
+                Notice("Read from a signature photo or screenshot. The card above is drawn from these details and saved as the contact's card photo.")
+            }
+            merge?.let { MergeBanner(it, hasPhoto = scanned != null || vm.contactPhotoIsBanner, onKeepSeparate = vm::keepContactSeparate) }
 
             if (!links.isEmpty) ContactActionBar(links)
 
@@ -244,7 +270,9 @@ fun ContactReviewScreen(vm: CardViewModel) {
                     Icons.AutoMirrored.Filled.Chat,
                     KeyboardType.Phone,
                     // No way to look a number up on WhatsApp; most mobiles are on it.
-                    trailing = if (contact.whatsapp.isBlank() && contact.phone.isNotBlank()) {
+                    trailing = if (contact.whatsapp.isBlank() && contact.phone.isNotBlank() &&
+                        !com.tertiaryinfotech.tapcard.util.PhoneNumber.isLikelyLandline(contact.phone, vm.settings.countryCode)
+                    ) {
                         {
                             TextButton(onClick = { edit { it.copy(whatsapp = it.phone.trim()) } }) {
                                 Text("Same as mobile", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -275,11 +303,52 @@ fun ContactReviewScreen(vm: CardViewModel) {
                 }
             }
 
-            FormSection("Opportunities") {
+            if (saved) {
+                val opportunities = Opportunities.sorted(vm.tasks.filter { it.contactId == contact.id })
+                FormSection("Opportunities") {
+                    // Swipe a row left to delete it.
+                    opportunities.forEach { task ->
+                        key(task.id) {
+                            SwipeToDelete(RoundedCornerShape(16.dp), onDelete = { vm.removeTask(task) }) {
+                                OpportunityCard(
+                                    task,
+                                    contactName = null,
+                                    onToggle = { vm.toggleTask(task) },
+                                    onEdit = { editingTask = OpportunityForm(task, listen = false) },
+                                    onDelete = null,
+                                )
+                            }
+                        }
+                    }
+                    VoiceActionButton("Say an opportunity", Icons.Filled.Mic) {
+                        editingTask = OpportunityForm(Task(contactId = contact.id), listen = true)
+                    }
+                }
+
+                // Upcoming first (soonest first), then past ones (latest first).
+                val now = java.time.Instant.now()
+                val (past, upcoming) = vm.appointments.filter { it.isWith(contact) }
+                    .partition { a -> runCatching { java.time.Instant.parse(a.endAt).isBefore(now) }.getOrDefault(false) }
+                val appointments = upcoming.sortedBy { it.startAt } + past.sortedByDescending { it.startAt }
+                FormSection("Appointments") {
+                    appointments.forEach { appt ->
+                        key(appt.id) {
+                            SwipeToDelete(RoundedCornerShape(14.dp), onDelete = { vm.removeAppointment(appt) }) {
+                                AppointmentLine(appt) { editingAppt = AppointmentForm(appt, listen = false) }
+                            }
+                        }
+                    }
+                    VoiceActionButton("Set an appointment", Icons.Filled.CalendarMonth) {
+                        editingAppt = AppointmentForm(newAppointment(java.time.LocalDate.now()), listen = true)
+                    }
+                }
+            }
+
+            FormSection("Notes") {
                 OutlinedTextField(
                     value = details.opportunities,
                     onValueChange = { v -> editDetails { it.copy(opportunities = v) } },
-                    placeholder = { Text("e.g. Follow up to discuss training opportunities") },
+                    placeholder = { Text("Anything to remember about this contact") },
                     minLines = 3,
                     maxLines = 8,
                     shape = RoundedCornerShape(12.dp),
@@ -315,6 +384,13 @@ fun ContactReviewScreen(vm: CardViewModel) {
         }
     }
 
+    editingTask?.let { form ->
+        OpportunityEditor(vm, form.task, listen = form.listen, fixedContact = contact, onDismiss = { editingTask = null })
+    }
+    editingAppt?.let { form ->
+        AppointmentEditor(vm, form.appointment, listen = form.listen, fixedContact = contact, onDismiss = { editingAppt = null })
+    }
+
     if (addingTag) {
         NameDialog("New category", initial = "", confirm = "Add", onDismiss = { addingTag = false }) { name ->
             addingTag = false
@@ -337,7 +413,7 @@ fun ContactReviewScreen(vm: CardViewModel) {
         )
     }
 
-    if (viewingPhoto) photo?.let { PhotoViewer(it) { viewingPhoto = false } }
+    if (viewingPhoto) shownPhoto?.let { PhotoViewer(it) { viewingPhoto = false } }
 }
 
 /** "seatown.com" → https://seatown.com; null when it isn't a web address. */
@@ -402,7 +478,8 @@ private fun MergeBanner(merge: ContactMerge, hasPhoto: Boolean, onKeepSeparate: 
 }
 
 internal fun mergeSummary(merge: ContactMerge, hasPhoto: Boolean): String {
-    val parts = merge.changes.map { if (it == "Opportunities") "opportunities" else it }.toMutableList()
+    // "Opportunities" is the notes' free text (the form calls it Notes).
+    val parts = merge.changes.map { if (it == "Opportunities") "notes" else it }.toMutableList()
     if (hasPhoto) parts += "card photo"
     val target = if (merge.isLead) "Saving moves the lead to Contacts" else "Saving updates the contact"
     if (parts.isEmpty()) return "Nothing new on this card. $target unchanged."
@@ -411,7 +488,7 @@ internal fun mergeSummary(merge: ContactMerge, hasPhoto: Boolean): String {
         2 -> "${parts[0]} and ${parts[1]}"
         else -> parts.dropLast(1).joinToString(", ") + ", and " + parts.last()
     }
-    val kept = if (merge.changes.isEmpty()) "" else " The old details are listed under Opportunities."
+    val kept = if (merge.changes.isEmpty()) "" else " The old details are listed under Notes."
     return "$target with the new $list.$kept"
 }
 

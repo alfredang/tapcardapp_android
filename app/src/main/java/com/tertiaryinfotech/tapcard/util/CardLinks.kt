@@ -59,6 +59,18 @@ object PhoneNumber {
         return cc + digits
     }
 
+    /**
+     * True when the number is a fixed line, which can't be on WhatsApp:
+     * Singapore numbers starting with 6, Malaysian numbers not starting with 1.
+     * (Same rule as iOS `PhoneNumber.isLikelyLandline`.)
+     */
+    fun isLikelyLandline(raw: String, countryCode: String = DEFAULT_COUNTRY_CODE): Boolean {
+        val digits = internationalDigits(raw, countryCode)
+        if (digits.startsWith("65") && digits.length == 10) return digits[2] == '6'
+        if (digits.startsWith("60") && digits.length in 10..11) return digits[2] != '1'
+        return false
+    }
+
     /** "+6596983731" — for tel: links and vCards, so a contact saved abroad still dials. */
     fun international(raw: String, countryCode: String = DEFAULT_COUNTRY_CODE): String =
         internationalDigits(raw, countryCode).let { if (it.isEmpty()) "" else "+$it" }

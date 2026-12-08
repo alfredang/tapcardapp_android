@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreditCard
@@ -94,6 +95,11 @@ import kotlinx.coroutines.launch
 fun HomeScreen(vm: CardViewModel) {
     // The camera button asks whose card it is: yours, or someone else's for Contacts.
     var askWhoseCard by remember { mutableStateOf(false) }
+    // Someone else's details from an email signature: a photo of it, or a screenshot.
+    val photographSignature = rememberSignaturePhoto(vm)
+    val pickScreenshot = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.importScreenshot(uri)
+    }
     Box(Modifier.fillMaxSize()) {
         AppBackground()
         Scaffold(
@@ -163,6 +169,14 @@ fun HomeScreen(vm: CardViewModel) {
                     OutlinedActionButton("Someone else's — save to Contacts", Icons.Filled.PersonAdd) {
                         askWhoseCard = false
                         vm.scanFor(ScanIntent.CONTACT)
+                    }
+                    OutlinedActionButton("Someone else's — photo of an email signature", Icons.Filled.PhotoCamera) {
+                        askWhoseCard = false
+                        photographSignature()
+                    }
+                    OutlinedActionButton("Someone else's — from a screenshot", Icons.Filled.Screenshot) {
+                        askWhoseCard = false
+                        pickScreenshot.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     OutlinedActionButton("Mine — create a digital card", Icons.Filled.CreditCard) {
                         askWhoseCard = false

@@ -53,7 +53,9 @@ business-card platform, built with Jetpack Compose and Material 3.
 - 🖼️ **Card photo on the contact** — the scanned card is stored with your Tapcard account, so it shows on a new phone, on iOS and on the website
 - 🏷️ **Categories** — Work, Personal, Business, Clients, Investors or your own; filter, rename and reorder them, synced with your account
 - 🔁 **No duplicates** — scanning someone you already have updates that contact (or lead) and keeps the replaced details in its notes
-- 🏢 **Company & Opportunities** — Company name, Office no. and Website, follow-up notes, and Call / WhatsApp / Email buttons; WhatsApp defaults to the mobile
+- 🏢 **Company & Notes** — Company name, Office no. and Website, notes, and Call / WhatsApp / Email buttons; WhatsApp defaults to the mobile (never a landline)
+- 📸 **Contacts from a signature or screenshot** — Contacts → **Add from a signature or screenshot** → **Take a photo of a signature** (an email signature on a computer screen or paper) or **Choose a screenshot**; the same two options sit in Cards' "Whose business card is this?" dialog, or share a screenshot of an email signature to Tapcard: the signature is read on-device (the message around it is dropped), labelled numbers (Main, DID, M, HP, Fax) land in the right fields, and a business-card banner drawn from the details becomes the contact's card photo. Capture the email's header too and the sender's address ("from: Name <addr>") goes on the contact; your own To/Cc addresses are never used, and a contact already saved is updated, not duplicated
+- 🎙️ **Opportunities & appointments by voice** — the Planner's mic (or long-press the app icon → *Add opportunity* / *Set appointment*) opens a form already listening: say "Explore Copilot training with Natalie Oh by next Friday, high priority" or "Meet Natalie next Tuesday at 3pm for 45 minutes about Copilot training", and the contact, priority, tags, dates and duration are filled in. Opportunities have priorities, tags and a tag filter; both are linked to contacts and listed on each contact's form, synced with the web CRM. Swipe a row left to delete it; ✕ clears a wrong dictation so you can say it again
 - 📊 **Analytics** — views, taps, leads and contacts, all time and the last 30 days, matching the website
 - ℹ️ **About tab** — version, links and feedback sent by WhatsApp or email; Settings is the gear on every tab
 - 💼 **Use my LinkedIn photo** — signs in to LinkedIn in a Custom Tab and returns to the app (`tapcard://linkedin`)
@@ -122,14 +124,16 @@ tapcardapp/
 │       ├── java/com/tertiaryinfotech/tapcard/
 │       │   ├── MainActivity.kt
 │       │   ├── TapcardApplication.kt
-│       │   ├── model/         # DigitalCard, Contact, Analytics, ContactMerge/Notes/Tags, SessionPolicy
+│       │   ├── model/         # DigitalCard, Contact, Task (opportunities), Appointment, ContactMerge/Notes/Tags, SessionPolicy
 │       │   ├── net/           # TapcardApi, AuthStore
 │       │   ├── ocr/           # CardScanner (ML Kit)
-│       │   ├── util/          # CardParser, CardStore, CardImageStore, SettingsStore, VCard
+│       │   ├── util/          # CardParser, SignatureReader, ContactBanner, VoiceCommandParser, CardStore, CardImageStore, SettingsStore, VCard
 │       │   ├── vm/            # CardViewModel
 │       │   └── ui/            # Home, Contacts, Planner, Analytics, About, Settings (gear), Review, theme
 │       └── res/               # icons, themes, strings
-├── scripts/make_keystore.sh   # release signing helper
+├── scripts/
+│   ├── make_keystore.sh       # release signing helper
+│   └── play_release.py        # Google Play release (Publisher API, notes from CHANGELOG)
 ├── store/                     # Play Store listing, privacy policy, assets
 ├── PLAY_STORE_SETUP.md
 └── README.md
@@ -164,6 +168,11 @@ Or open the project in Android Studio and press **Run**.
 # 2. Build the signed App Bundle for Play
 ./gradlew :app:bundleRelease
 # → app/build/outputs/bundle/release/app-release.aab
+
+# 3. Release to Google Play production (shared service account; notes from the
+#    top CHANGELOG entry's "What's new")
+python3 scripts/play_release.py --track production --skip-listing --dry-run
+python3 scripts/play_release.py --track production --skip-listing
 ```
 
 See [PLAY_STORE_SETUP.md](PLAY_STORE_SETUP.md) for the full Play Store submission guide.

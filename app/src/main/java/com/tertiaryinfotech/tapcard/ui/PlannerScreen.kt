@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -38,6 +40,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
@@ -45,6 +49,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -57,7 +62,9 @@ import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,8 +88,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tertiaryinfotech.tapcard.model.Appointment
 import com.tertiaryinfotech.tapcard.model.Task
-import com.tertiaryinfotech.tapcard.model.TaskTypes
-import com.tertiaryinfotech.tapcard.model.taskTypeLabel
+import com.tertiaryinfotech.tapcard.model.Opportunities
+import com.tertiaryinfotech.tapcard.model.appointmentStatusLabel
+import com.tertiaryinfotech.tapcard.vm.VoiceRequest
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlue
 import com.tertiaryinfotech.tapcard.ui.theme.BrandBlueDeep
 import com.tertiaryinfotech.tapcard.ui.theme.DisplayFontFamily
@@ -96,8 +104,8 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-private val DoneGreen = Color(0xFF059669)
-private val OverdueRed = Color(0xFFDC2626)
+internal val DoneGreen = Color(0xFF059669)
+internal val OverdueRed = Color(0xFFDC2626)
 private val TodayAccent = Color(0xFF2563EB)
 
 // Each appointment gets a stable colour from its name, so the list reads with
@@ -110,13 +118,6 @@ private val ApptPalette = listOf(
 private fun apptColor(seed: String): Color =
     ApptPalette[kotlin.math.abs(seed.hashCode()) % ApptPalette.size]
 
-/** Per-type accent colour for task chips + checkboxes. */
-private fun typeColor(type: String): Color = when (type) {
-    "REMINDER" -> Color(0xFFF59E0B) // amber
-    "MEETING" -> Color(0xFF7C3AED)  // violet
-    else -> Color(0xFF2563EB)       // FOLLOW_UP → blue
-}
-
 @Composable
 fun PlannerScreen(vm: CardViewModel) {
     if (!vm.isAuthenticated) {
@@ -125,137 +126,188 @@ fun PlannerScreen(vm: CardViewModel) {
             SignedOutState(
                 icon = Icons.Filled.EventNote,
                 title = "Plan your follow-ups",
-                message = "Sign in to keep tasks and appointments synced across your devices.",
+                message = "Sign in to keep opportunities and appointments synced across your devices.",
                 onSignIn = vm::openAuth,
             )
         }
         return
     }
 
+    var section by rememberSaveable { mutableStateOf(PlannerSection.OPPORTUNITIES) }
     var currentMonth by remember { mutableStateOf(YearMonth.now()) }
     var selected by remember { mutableStateOf(LocalDate.now()) }
-    var showAddTask by remember { mutableStateOf(false) }
-    var showAddAppt by remember { mutableStateOf(false) }
-    var showAddMenu by remember { mutableStateOf(false) }
-    var editingTask by remember { mutableStateOf<Task?>(null) }
-    var editingAppt by remember { mutableStateOf<Appointment?>(null) }
+    var filterTag by remember { mutableStateOf<String?>(null) }
+    var editingTask by remember { mutableStateOf<OpportunityForm?>(null) }
+    var editingAppt by remember { mutableStateOf<AppointmentForm?>(null) }
     var taskToDelete by remember { mutableStateOf<Task?>(null) }
     var apptToDelete by remember { mutableStateOf<Appointment?>(null) }
 
-    val appts = vm.appointments
-    val tasks = vm.tasks
-    val apptsByDate = remember(appts) { appts.groupBy { localDateOf(it.startAt) } }
-    val datedTasksByDate = remember(tasks) {
-        tasks.filter { !it.dueAt.isNullOrBlank() }.groupBy { localDateOf(it.dueAt!!) }
+    fun add(listen: Boolean) {
+        if (section == PlannerSection.OPPORTUNITIES) editingTask = OpportunityForm(Task(), listen)
+        else editingAppt = AppointmentForm(newAppointment(selected), listen)
     }
-    val markedDates = remember(apptsByDate, datedTasksByDate) { apptsByDate.keys + datedTasksByDate.keys }
 
+    // A launcher shortcut: open the form, already listening.
+    LaunchedEffect(vm.voiceRequest) {
+        when (vm.voiceRequest) {
+            VoiceRequest.OPPORTUNITY -> {
+                section = PlannerSection.OPPORTUNITIES
+                editingTask = OpportunityForm(Task(), listen = true)
+            }
+            VoiceRequest.APPOINTMENT -> {
+                section = PlannerSection.APPOINTMENTS
+                editingAppt = AppointmentForm(newAppointment(LocalDate.now()), listen = true)
+            }
+            null -> Unit
+        }
+        vm.voiceRequest = null
+    }
+
+    val tasks = vm.tasks
+    val appts = vm.appointments
+    val tagsInUse = remember(tasks) {
+        val seen = HashSet<String>()
+        tasks.flatMap { it.tagList }.filter { seen.add(it.lowercase()) }
+    }
+    val activeTag = filterTag?.takeIf { t -> tagsInUse.any { it.equals(t, ignoreCase = true) } }
+    val shownTasks = remember(tasks, activeTag) {
+        Opportunities.sorted(tasks).filter { activeTag == null || it.hasTag(activeTag) }
+    }
+    val apptsByDate = remember(appts) { appts.groupBy { localDateOf(it.startAt) } }
     val dayAppts = apptsByDate[selected].orEmpty().sortedBy { it.startAt }
-    val dayTasks = datedTasksByDate[selected].orEmpty().sortedWith(compareBy({ it.isDone }, { it.dueAt }))
 
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Column(Modifier.fillMaxSize()) {
-            // Pinned header: title + month calendar stay put while the day's list scrolls.
             Column(Modifier.padding(horizontal = 20.dp)) {
                 Spacer(Modifier.height(20.dp))
-                TabHeader(vm, "Planner", "Your day at a glance — synced everywhere")
-                Spacer(Modifier.height(16.dp))
-                MonthCalendar(
-                    month = currentMonth,
-                    selected = selected,
-                    datesWithAppts = markedDates,
-                    onPrev = { currentMonth = currentMonth.minusMonths(1) },
-                    onNext = { currentMonth = currentMonth.plusMonths(1) },
-                    onSelect = { selected = it },
-                )
+                TabHeader(vm, "Planner", "Opportunities and appointments, by voice") {
+                    IconButton(onClick = { add(listen = false) }) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = if (section == PlannerSection.OPPORTUNITIES) "Add an opportunity" else "Add an appointment",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
-                DayHeader(selected)
-                Spacer(Modifier.height(10.dp))
+                SectionSwitch(section) { section = it }
+                Spacer(Modifier.height(12.dp))
+                if (section == PlannerSection.OPPORTUNITIES && tagsInUse.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TagChip("All", selected = activeTag == null, count = tasks.size) { filterTag = null }
+                        tagsInUse.forEach { tag ->
+                            TagChip(tag, selected = activeTag.equals(tag, ignoreCase = true), count = tasks.count { it.hasTag(tag) }) {
+                                filterTag = if (activeTag.equals(tag, ignoreCase = true)) null else tag
+                            }
+                        }
+                    }
+                }
+                if (section == PlannerSection.APPOINTMENTS) {
+                    MonthCalendar(
+                        month = currentMonth,
+                        selected = selected,
+                        datesWithAppts = apptsByDate.keys,
+                        onPrev = { currentMonth = currentMonth.minusMonths(1) },
+                        onNext = { currentMonth = currentMonth.plusMonths(1) },
+                        onSelect = { selected = it },
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    DayHeader(selected)
+                    Spacer(Modifier.height(10.dp))
+                }
             }
 
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 110.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 120.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (dayAppts.isEmpty() && dayTasks.isEmpty()) {
-                    item {
-                        Text(
-                            "Nothing scheduled for this day.",
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 4.dp),
-                        )
+                if (section == PlannerSection.OPPORTUNITIES) {
+                    if (vm.isPlannerLoading && tasks.isEmpty()) {
+                        item { Text("Loading…", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    } else if (tasks.isEmpty()) {
+                        item {
+                            PlannerEmpty(
+                                Icons.Filled.Lightbulb,
+                                "No opportunities yet",
+                                "Tap the mic and say what you'd like to pursue, e.g. “Explore Copilot training and projects with Natalie Oh, high priority”.",
+                            )
+                        }
+                    }
+                    // Swipe left deletes; the ✕ still asks first.
+                    items(shownTasks, key = { "t-${it.id}" }) { task ->
+                        SwipeToDelete(RoundedCornerShape(16.dp), onDelete = { vm.removeTask(task) }) {
+                            OpportunityCard(
+                                task,
+                                contactName = vm.contact(task.contactId)?.displayName,
+                                onToggle = { vm.toggleTask(task) },
+                                onEdit = { editingTask = OpportunityForm(task, listen = false) },
+                                onDelete = { taskToDelete = task },
+                            )
+                        }
+                    }
+                } else {
+                    if (dayAppts.isEmpty()) {
+                        item {
+                            Text(
+                                if (appts.isEmpty()) "No appointments yet. Tap the mic and say who and when, e.g. “Meet Natalie Oh next Tuesday at 3pm for an hour about Copilot training”."
+                                else "Nothing scheduled for this day.",
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 4.dp),
+                            )
+                        }
+                    } else {
+                        item { GroupHeader("Appointments", dayAppts.size) }
+                        items(dayAppts, key = { "a-${it.id}" }) { appt ->
+                            SwipeToDelete(RoundedCornerShape(16.dp), onDelete = { vm.removeAppointment(appt) }) {
+                                AgendaAppointment(
+                                    appt,
+                                    contactName = vm.contact(appt.contactId)?.displayName,
+                                    onEdit = { editingAppt = AppointmentForm(appt, listen = false) },
+                                    onDelete = { apptToDelete = appt },
+                                )
+                            }
+                        }
                     }
                 }
-                if (dayAppts.isNotEmpty()) {
-                    item { GroupHeader("Appointments", dayAppts.size) }
-                    items(dayAppts, key = { "a-${it.id}" }) { AgendaAppointment(it, onEdit = { editingAppt = it }, onDelete = { apptToDelete = it }) }
-                }
-                if (dayTasks.isNotEmpty()) {
-                    item { Spacer(Modifier.height(2.dp)); GroupHeader("Tasks", dayTasks.size) }
-                    items(dayTasks, key = { "t-${it.id}" }) { TaskCard(it, onToggle = { vm.toggleTask(it) }, onEdit = { editingTask = it }, onDelete = { taskToDelete = it }) }
-                }
             }
         }
 
-        // Add button with an appointment / task chooser.
-        Box(Modifier.align(Alignment.BottomEnd).padding(20.dp)) {
-            Row(
-                Modifier
-                    .shadow(14.dp, RoundedCornerShape(18.dp), spotColor = BrandBlue, ambientColor = BrandBlue)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Brush.linearGradient(listOf(BrandBlue, BrandBlueDeep)))
-                    .clickable { showAddMenu = true }
-                    .padding(horizontal = 22.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Add", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            }
-            DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                DropdownMenuItem(
-                    text = { Text("New appointment") },
-                    leadingIcon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
-                    onClick = { showAddMenu = false; showAddAppt = true },
-                )
-                DropdownMenuItem(
-                    text = { Text("New task") },
-                    leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) },
-                    onClick = { showAddMenu = false; showAddTask = true },
-                )
-            }
+        // The big mic: a new opportunity or appointment, by voice.
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp)
+                .size(66.dp)
+                .shadow(14.dp, CircleShape, spotColor = BrandBlue, ambientColor = BrandBlue)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(BrandBlue, BrandBlueDeep)))
+                .clickable { add(listen = true) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.Mic,
+                contentDescription = if (section == PlannerSection.OPPORTUNITIES) "Say an opportunity" else "Say an appointment",
+                tint = Color.White,
+                modifier = Modifier.size(30.dp),
+            )
         }
     }
 
-    if (showAddTask) {
-        TaskDialog(initial = null, onDismiss = { showAddTask = false }) { title, type, dueIso ->
-            showAddTask = false
-            vm.addTask(title, type, dueIso)
-        }
+    editingTask?.let { form ->
+        OpportunityEditor(vm, form.task, listen = form.listen, fixedContact = null, onDismiss = { editingTask = null })
     }
-    editingTask?.let { task ->
-        TaskDialog(initial = task, onDismiss = { editingTask = null }) { title, type, dueIso ->
-            editingTask = null
-            vm.editTask(task, title, type, dueIso)
-        }
-    }
-    if (showAddAppt) {
-        AppointmentDialog(initial = null, onDismiss = { showAddAppt = false }) { name, email, startIso, endIso, notes ->
-            showAddAppt = false
-            vm.addAppointment(name, email, startIso, endIso, notes)
-        }
-    }
-    editingAppt?.let { appt ->
-        AppointmentDialog(initial = appt, onDismiss = { editingAppt = null }) { name, email, startIso, endIso, notes ->
-            editingAppt = null
-            vm.editAppointment(appt, name, email, startIso, endIso, notes)
-        }
+    editingAppt?.let { form ->
+        AppointmentEditor(vm, form.appointment, listen = form.listen, fixedContact = null, onDismiss = { editingAppt = null })
     }
     taskToDelete?.let { task ->
         ConfirmDeleteDialog(
-            title = "Delete task?",
+            title = "Delete opportunity?",
             message = "“${task.title}” will be permanently removed.",
             onDismiss = { taskToDelete = null },
             onConfirm = { taskToDelete = null; vm.removeTask(task) },
@@ -271,8 +323,71 @@ fun PlannerScreen(vm: CardViewModel) {
     }
 }
 
+private enum class PlannerSection(val label: String) { OPPORTUNITIES("Opportunities"), APPOINTMENTS("Appointments") }
+
+/** What a form opens with: the record, and whether it starts listening. */
+internal data class OpportunityForm(val task: Task, val listen: Boolean)
+internal data class AppointmentForm(val appointment: Appointment, val listen: Boolean)
+
+/** A new appointment: the next full hour on [day] (today: from now), for an hour, confirmed. */
+internal fun newAppointment(day: LocalDate): Appointment {
+    val now = LocalDateTime.now()
+    val nextHour = now.withMinute(0).withSecond(0).withNano(0).plusHours(1)
+    val start = if (day == now.toLocalDate() || day.isBefore(now.toLocalDate())) nextHour else day.atTime(9, 0)
+    val zone = ZoneId.systemDefault()
+    return Appointment(
+        startAt = start.atZone(zone).toInstant().toString(),
+        endAt = start.plusHours(1).atZone(zone).toInstant().toString(),
+        status = "CONFIRMED",
+    )
+}
+
 @Composable
-private fun ConfirmDeleteDialog(title: String, message: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun SectionSwitch(section: PlannerSection, onSelect: (PlannerSection) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(4.dp),
+    ) {
+        PlannerSection.entries.forEach { s ->
+            val active = s == section
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                    .clickable { onSelect(s) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    s.label,
+                    fontSize = 14.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlannerEmpty(icon: ImageVector, title: String, message: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 40.dp, start = 20.dp, end = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
+        Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
+        Text(message, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun ConfirmDeleteDialog(title: String, message: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier
@@ -351,76 +466,6 @@ private fun GroupHeader(text: String, count: Int) {
         ) {
             Text("$count", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    }
-}
-
-// ─── Tasks ───────────────────────────────────────────────────────────────────────
-@Composable
-private fun TaskCard(task: Task, onToggle: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
-    val accent = typeColor(task.type)
-    val checkScale by animateFloatAsState(if (task.isDone) 1f else 0f, label = "check")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .shadow(3.dp, RoundedCornerShape(16.dp), spotColor = Color.Black.copy(alpha = 0.05f), ambientColor = Color.Black.copy(alpha = 0.03f))
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(if (task.isDone) DoneGreen else Color.Transparent)
-                .border(2.dp, if (task.isDone) DoneGreen else MaterialTheme.colorScheme.outline, CircleShape)
-                .clickable(onClick = onToggle),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Filled.Check, contentDescription = "Toggle done", tint = Color.White, modifier = Modifier.size((15 * checkScale).dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(
-            Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onEdit)
-                .padding(vertical = 2.dp),
-        ) {
-            Text(
-                task.title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (task.isDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                textDecoration = if (task.isDone) TextDecoration.LineThrough else TextDecoration.None,
-            )
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.12f)).padding(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Text(taskTypeLabel(task.type), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = accent)
-                }
-                dueLabel(task.dueAt, task.isDone)?.let { (label, overdue) ->
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        Icons.Filled.Schedule,
-                        contentDescription = null,
-                        tint = if (overdue) OverdueRed else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        if (overdue) "$label · overdue" else label,
-                        fontSize = 12.sp,
-                        fontWeight = if (overdue) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (overdue) OverdueRed else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        DeleteButton(onDelete)
     }
 }
 
@@ -546,7 +591,7 @@ private fun addAppointmentToCalendar(context: Context, appt: Appointment) {
 }
 
 @Composable
-private fun AgendaAppointment(appt: Appointment, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun AgendaAppointment(appt: Appointment, contactName: String?, onEdit: () -> Unit, onDelete: () -> Unit) {
     val context = LocalContext.current
     val color = apptColor(appt.name.ifBlank { appt.id })
     Row(
@@ -588,6 +633,14 @@ private fun AgendaAppointment(appt: Appointment, onEdit: () -> Unit, onDelete: (
                 fontSize = 12.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (contactName != null && !contactName.equals(appt.name, ignoreCase = true)) {
+                Spacer(Modifier.height(2.dp))
+                Text("With $contactName", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BrandBlue, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (appt.status != "CONFIRMED") {
+                Spacer(Modifier.height(2.dp))
+                Text(appointmentStatusLabel(appt.status), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (appt.status == "CANCELLED") OverdueRed else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (!appt.email.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(appt.email!!, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -628,172 +681,8 @@ private fun DeleteButton(onDelete: () -> Unit) {
     }
 }
 
-// ─── Add task dialog ─────────────────────────────────────────────────────────────
 @Composable
-private fun TaskDialog(initial: Task?, onDismiss: () -> Unit, onSave: (String, String, String?) -> Unit) {
-    val context = LocalContext.current
-    val initialDt = initial?.dueAt?.let { runCatching { zoned(it) }.getOrNull() }
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var type by remember { mutableStateOf(initial?.type ?: "FOLLOW_UP") }
-    // A due date is required, so new tasks pre-fill to today at the next half hour.
-    var dueDate by remember { mutableStateOf<LocalDate?>(initialDt?.toLocalDate() ?: LocalDate.now()) }
-    var dueTime by remember { mutableStateOf<LocalTime?>(initialDt?.toLocalTime() ?: nextHalfHour()) }
-    val editing = initial != null
-    var showDueDate by remember { mutableStateOf(false) }
-    var showDueTime by remember { mutableStateOf(false) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(20.dp),
-        ) {
-            DialogHeader(Icons.Filled.Check, if (editing) "Edit task" else "New task")
-            Spacer(Modifier.height(16.dp))
-            PlannerField("What needs doing?", title, KeyboardType.Text) { title = it }
-            Spacer(Modifier.height(14.dp))
-
-            Text("Type", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(7.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TaskTypes.forEach { t ->
-                    val active = t == type
-                    val c = typeColor(t)
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) c.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
-                            .border(1.5.dp, if (active) c else Color.Transparent, RoundedCornerShape(10.dp))
-                            .clickable { type = t }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        Text(taskTypeLabel(t), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (active) c else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            DateTimePickerRow(
-                label = "Due date",
-                date = dueDate,
-                time = dueTime,
-                onPickDate = { showDueDate = true },
-                onPickTime = { showDueTime = true },
-                optional = false,
-                onClear = {},
-            )
-
-            Spacer(Modifier.height(20.dp))
-            PrimaryButton(if (editing) "Save changes" else "Add task") {
-                val d = dueDate ?: LocalDate.now()
-                val t = dueTime ?: (if (d == LocalDate.now()) nextHalfHour() else LocalTime.of(9, 0))
-                onSave(title, type, toIso(d, t))
-            }
-            Spacer(Modifier.height(4.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        }
-    }
-
-    if (showDueDate) {
-        DatePickerModal(initial = dueDate ?: LocalDate.now(), onDismiss = { showDueDate = false }) { picked -> dueDate = picked }
-    }
-    if (showDueTime) {
-        TimePickerModal("DUE TIME", dueTime ?: nextHalfHour(), onDismiss = { showDueTime = false }) { picked ->
-            if (!editing && isPast(dueDate ?: LocalDate.now(), picked)) toast(context, "Due time can't be in the past")
-            else dueTime = picked
-        }
-    }
-}
-
-// ─── Appointment dialog (add + edit) ─────────────────────────────────────────────
-@Composable
-private fun AppointmentDialog(initial: Appointment?, onDismiss: () -> Unit, onSave: (String, String?, String, String, String?) -> Unit) {
-    val context = LocalContext.current
-    val startDt = initial?.startAt?.let { runCatching { zoned(it) }.getOrNull() }
-    val endDt = initial?.endAt?.let { runCatching { zoned(it) }.getOrNull() }
-    val defaultStart = remember { nextHalfHour() }
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var email by remember { mutableStateOf(initial?.email ?: "") }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
-    var date by remember { mutableStateOf(startDt?.toLocalDate() ?: LocalDate.now()) }
-    var start by remember { mutableStateOf(startDt?.toLocalTime() ?: defaultStart) }
-    var end by remember { mutableStateOf(endDt?.toLocalTime() ?: defaultStart.plusMinutes(30)) }
-    val editing = initial != null
-    var showDate by remember { mutableStateOf(false) }
-    var showStart by remember { mutableStateOf(false) }
-    var showEnd by remember { mutableStateOf(false) }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(20.dp),
-        ) {
-            DialogHeader(Icons.Filled.CalendarMonth, if (editing) "Edit appointment" else "New appointment")
-            Spacer(Modifier.height(16.dp))
-            PlannerField("Who with?", name, KeyboardType.Text) { name = it }
-            Spacer(Modifier.height(10.dp))
-            PlannerField("Email (optional)", email, KeyboardType.Email) { email = it }
-
-            Spacer(Modifier.height(14.dp))
-            PickerButton("Date", formatLocalDate(date), Icons.Filled.CalendarMonth) { showDate = true }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) {
-                    PickerButton("Start", formatLocalTime(start), Icons.Filled.Schedule) { showStart = true }
-                }
-                Box(Modifier.weight(1f)) {
-                    PickerButton("End", formatLocalTime(end), Icons.Filled.Schedule) { showEnd = true }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            PlannerField("Notes (optional)", notes, KeyboardType.Text, singleLine = false) { notes = it }
-
-            Spacer(Modifier.height(20.dp))
-            PrimaryButton(if (editing) "Save changes" else "Add appointment") {
-                if (end <= start) { toast(context, "End time must be after the start"); return@PrimaryButton }
-                if (!editing && isPast(date, start)) { toast(context, "Pick a start time in the future"); return@PrimaryButton }
-                onSave(name, email, toIso(date, start), toIso(date, end), notes)
-            }
-            Spacer(Modifier.height(4.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TextButton(onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        }
-    }
-
-    if (showDate) {
-        DatePickerModal(initial = date, onDismiss = { showDate = false }) { picked ->
-            date = picked
-            // Switching to today can make the current time now be in the past — bump it forward.
-            if (isPast(date, start)) { start = nextHalfHour(); end = start.plusMinutes(30) }
-        }
-    }
-    if (showStart) {
-        TimePickerModal("START TIME", start, onDismiss = { showStart = false }) { picked ->
-            if (isPast(date, picked)) toast(context, "Start time can't be in the past")
-            else { start = picked; if (end <= picked) end = picked.plusMinutes(30) }
-        }
-    }
-    if (showEnd) {
-        TimePickerModal("END TIME", end, onDismiss = { showEnd = false }) { picked ->
-            if (picked <= start) toast(context, "End time must be after the start")
-            else end = picked
-        }
-    }
-}
-
-@Composable
-private fun DialogHeader(icon: ImageVector, title: String) {
+internal fun DialogHeader(icon: ImageVector, title: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(BrandBlue.copy(alpha = 0.12f)),
@@ -807,34 +696,7 @@ private fun DialogHeader(icon: ImageVector, title: String) {
 }
 
 @Composable
-private fun DateTimePickerRow(
-    label: String,
-    date: LocalDate?,
-    time: LocalTime?,
-    onPickDate: () -> Unit,
-    onPickTime: () -> Unit,
-    optional: Boolean,
-    onClear: () -> Unit,
-) {
-    Text(if (optional) "$label (optional)" else label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(7.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            PickerButton("Date", date?.let(::formatLocalDate) ?: "Pick", Icons.Filled.CalendarMonth, onClick = onPickDate)
-        }
-        Box(Modifier.weight(1f)) {
-            PickerButton("Time", time?.let(::formatLocalTime) ?: "9:00 AM", Icons.Filled.Schedule, onClick = onPickTime)
-        }
-        if (date != null && optional) {
-            Box(Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClear), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun PickerButton(label: String, value: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun PickerButton(label: String, value: String, icon: ImageVector, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -854,7 +716,7 @@ private fun PickerButton(label: String, value: String, icon: ImageVector, onClic
 }
 
 @Composable
-private fun PlannerField(label: String, value: String, keyboardType: KeyboardType, singleLine: Boolean = true, onChange: (String) -> Unit) {
+internal fun PlannerField(label: String, value: String, keyboardType: KeyboardType, singleLine: Boolean = true, onChange: (String) -> Unit) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
@@ -882,14 +744,14 @@ private val dayHeaderFmt = DateTimeFormatter.ofPattern("EEEE, d MMM")
 private val shortDateFmt = DateTimeFormatter.ofPattern("EEE, d MMM")
 private val monthYearFmt = DateTimeFormatter.ofPattern("MMMM yyyy")
 
-private fun zoned(iso: String) = Instant.parse(iso).atZone(ZoneId.systemDefault())
+internal fun zoned(iso: String) = Instant.parse(iso).atZone(ZoneId.systemDefault())
 private fun localDateOf(iso: String): LocalDate = runCatching { zoned(iso).toLocalDate() }.getOrDefault(LocalDate.now())
 private fun formatHm(iso: String): String = runCatching { zoned(iso).format(hmFmt) }.getOrDefault("")
 private fun formatAmPm(iso: String): String = runCatching { zoned(iso).format(amPmFmt) }.getOrDefault("")
-private fun formatTime(iso: String): String = runCatching { zoned(iso).format(timeFmt) }.getOrDefault("")
-private fun formatLocalDate(d: LocalDate): String = d.format(localDateFmt)
-private fun formatLocalTime(t: LocalTime): String = t.format(timeFmt)
-private fun toIso(date: LocalDate, time: LocalTime): String =
+internal fun formatTime(iso: String): String = runCatching { zoned(iso).format(timeFmt) }.getOrDefault("")
+internal fun formatLocalDate(d: LocalDate): String = d.format(localDateFmt)
+internal fun formatLocalTime(t: LocalTime): String = t.format(timeFmt)
+internal fun toIso(date: LocalDate, time: LocalTime): String =
     date.atTime(time).atZone(ZoneId.systemDefault()).toInstant().toString()
 
 private fun dayHeaderLabel(date: LocalDate): String {
@@ -904,7 +766,7 @@ private fun dayHeaderLabel(date: LocalDate): String {
 }
 
 /** Returns (friendly label, isOverdue) for a task due date, or null when unset. */
-private fun dueLabel(iso: String?, done: Boolean): Pair<String, Boolean>? {
+internal fun dueLabel(iso: String?, done: Boolean): Pair<String, Boolean>? {
     if (iso.isNullOrBlank()) return null
     val dt = runCatching { zoned(iso) }.getOrNull() ?: return null
     val date = dt.toLocalDate()
@@ -926,7 +788,7 @@ private fun Long.utcToLocalDate(): LocalDate = Instant.ofEpochMilli(this).atZone
 /** Material 3 calendar dialog. Days before [minDate] are greyed out and unselectable. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DatePickerModal(
+internal fun DatePickerModal(
     initial: LocalDate,
     minDate: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit,
@@ -967,7 +829,7 @@ private fun DatePickerModal(
 /** Material 3 clock dialog, wrapped in a themed rounded surface. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimePickerModal(
+internal fun TimePickerModal(
     title: String,
     initial: LocalTime,
     onDismiss: () -> Unit,
@@ -1010,7 +872,7 @@ private fun TimePickerModal(
 }
 
 /** True when the given day + time is earlier than right now (used to reject past selections). */
-private fun isPast(date: LocalDate, time: LocalTime): Boolean =
+internal fun isPast(date: LocalDate, time: LocalTime): Boolean =
     LocalDateTime.of(date, time).isBefore(LocalDateTime.now())
 
 /** A sensible default start for a new appointment: now rounded up to the next half hour. */
@@ -1020,4 +882,4 @@ private fun nextHalfHour(): LocalTime {
     return now.plusMinutes(if (add == 0) 30L else add.toLong())
 }
 
-private fun toast(context: Context, msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+internal fun toast(context: Context, msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()

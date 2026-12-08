@@ -1,5 +1,6 @@
 package com.tertiaryinfotech.tapcard.model
 
+import com.tertiaryinfotech.tapcard.util.PhoneNumber
 import kotlinx.serialization.Serializable
 
 /**
@@ -37,8 +38,13 @@ data class Contact(
 
     /**
      * WhatsApp defaults to the mobile: no app can look a number up on WhatsApp,
-     * and a mobile usually is on it (never the office line).
+     * and a mobile usually is on it (never the office line, never a landline:
+     * a signature's direct line is often the only number).
      */
-    fun withWhatsAppFromMobile(): Contact =
-        if (whatsapp.isBlank() && phone.count(Char::isDigit) >= 6) copy(whatsapp = phone.trim()) else this
+    fun withWhatsAppFromMobile(countryCode: String = PhoneNumber.DEFAULT_COUNTRY_CODE): Contact =
+        if (whatsapp.isBlank() && phone.count(Char::isDigit) >= 6 && !PhoneNumber.isLikelyLandline(phone, countryCode)) {
+            copy(whatsapp = phone.trim())
+        } else {
+            this
+        }
 }

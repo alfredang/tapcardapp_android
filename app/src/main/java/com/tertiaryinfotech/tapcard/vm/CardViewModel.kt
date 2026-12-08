@@ -19,6 +19,7 @@ import com.tertiaryinfotech.tapcard.model.ContactNotes
 import com.tertiaryinfotech.tapcard.model.ContactTags
 import com.tertiaryinfotech.tapcard.model.DigitalCard
 import com.tertiaryinfotech.tapcard.model.Lead
+import com.tertiaryinfotech.tapcard.model.Opportunities
 import com.tertiaryinfotech.tapcard.model.SessionDuration
 import com.tertiaryinfotech.tapcard.model.Task
 import com.tertiaryinfotech.tapcard.model.UserSettings
@@ -37,6 +38,8 @@ import com.tertiaryinfotech.tapcard.util.AppearanceStore
 import com.tertiaryinfotech.tapcard.util.CardImageStore
 import com.tertiaryinfotech.tapcard.util.CardImages
 import com.tertiaryinfotech.tapcard.util.CardParser
+import com.tertiaryinfotech.tapcard.util.ContactBanner
+import com.tertiaryinfotech.tapcard.util.SignatureReader
 import com.tertiaryinfotech.tapcard.util.CardStore
 import com.tertiaryinfotech.tapcard.util.QrMode
 import com.tertiaryinfotech.tapcard.util.SettingsStore
@@ -58,6 +61,9 @@ enum class AuthStep { EMAIL, CODE }
 
 /** Why the scanner was opened: to digitize YOUR paper card, or to save a person you met. */
 enum class ScanIntent { MY_CARD, CONTACT }
+
+/** A launcher shortcut asked for the Planner, listening for an opportunity or an appointment. */
+enum class VoiceRequest { OPPORTUNITY, APPOINTMENT }
 
 /** How "Use my LinkedIn photo" went. */
 sealed interface LinkedInPhotoResult {
@@ -707,6 +713,18 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     var contactPhoto by mutableStateOf<ByteArray?>(null)
         private set
 
+    /**
+     * True when the form's photo is a banner drawn from the details (a
+     * screenshot has no paper card): it follows the fields as they're edited
+     * and is drawn again on save.
+     */
+    var contactPhotoIsBanner by mutableStateOf(false)
+        private set
+
+    /** A shared or picked screenshot is being read. */
+    var isReadingScreenshot by mutableStateOf(false)
+        private set
+
     /** True when [contactDraft] came back from an interrupted save (shows a short note). */
     var contactRestored by mutableStateOf(false)
         private set
@@ -731,12 +749,13 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         fromScan: Boolean = false,
     ) {
         // WhatsApp defaults to the mobile (no way to look a number up on WhatsApp).
-        val start = contact.withWhatsAppFromMobile()
+        val start = contact.withWhatsAppFromMobile(settings.countryCode)
         contactDraft = start
         contactDetails = ContactNotes.parse(start.notes)
         contactMerge = merge
         contactKeptSeparate = false
         contactPhoto = photo
+        contactPhotoIsBanner = false
         contactRestored = false
         contactFromScan = fromScan
         contactFormReturn = returnTo
@@ -747,7 +766,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     /** "Save as a new contact instead": the capture on its own, not merged into the match. */
     fun keepContactSeparate() {
         val merge = contactMerge ?: return
-        val asNew = merge.asNew.withWhatsAppFromMobile()
+        val asNew = merge.asNew.withWhatsAppFromMobile(settings.countryCode)
         contactDraft = asNew
         contactDetails = ContactNotes.parse(asNew.notes)
         contactKeptSeparate = true
@@ -772,6 +791,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         contactMerge = null
         contactKeptSeparate = false
         contactPhoto = null
+        contactPhotoIsBanner = false
         contactFromScan = false
     }
 
@@ -821,7 +841,22 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openPlanner() {
         refreshPlanner()
+        // Opportunities and appointments link to contacts: have them to hand.
+        if (contacts.isEmpty()) refreshPeople()
         screen = AppScreen.PLANNER
+    }
+
+    /** Set by a launcher shortcut; the Planner opens the matching form, listening. */
+    var voiceRequest by mutableStateOf<VoiceRequest?>(null)
+
+    /** "Add opportunity" / "Set appointment" from the launcher: the Planner, listening. */
+    fun launchVoice(request: VoiceRequest) {
+        if (!isAuthenticated) {
+            activeAlert = AppAlert("Sign in needed", "Sign in to add opportunities and appointments.")
+            return
+        }
+        voiceRequest = request
+        openPlanner()
     }
 
     fun refreshPlanner() {
@@ -834,30 +869,29 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addTask(title: String, type: String, dueAt: String?) {
-        val t = token ?: return
-        if (title.isBlank()) {
-            activeAlert = AppAlert("Title needed", "Give the task a title first.")
-            return
-        }
-        viewModelScope.launch {
-            TapcardApi.createTask(t, title, type, dueAt)
-                .onSuccess { refreshPlanner() }
-                .onFailure { alertFailure("Couldn't add task", it, "Please try again.") }
-        }
-    }
+    /** Topic tags to pick from: the defaults plus every tag on an opportunity. */
+    val opportunityTags: List<String> get() = Opportunities.tags(tasks)
 
-    /** Edit a task's title / type / due date. */
-    fun editTask(task: Task, title: String, type: String, dueAt: String?) {
+    fun contact(id: String?): Contact? = if (id.isNullOrBlank()) null else contacts.firstOrNull { it.id == id }
+
+    /** Creates or updates an opportunity; [onSaved] closes the form. */
+    fun saveOpportunity(task: Task, onSaved: () -> Unit) {
         val t = token ?: return
-        if (title.isBlank()) {
-            activeAlert = AppAlert("Title needed", "Give the task a title first.")
+        if (task.title.isBlank()) {
+            activeAlert = AppAlert("What's the opportunity?", "Say it or type a short title first.")
             return
         }
+        if (isSaving) return
+        isSaving = true
         viewModelScope.launch {
-            TapcardApi.updateTask(t, task.id, title, type, dueAt)
-                .onSuccess { refreshPlanner() }
-                .onFailure { alertFailure("Couldn't update task", it, "Please try again.") }
+            val result = if (task.id.isBlank()) TapcardApi.createTask(t, task) else TapcardApi.updateTask(t, task)
+            isSaving = false
+            result
+                .onSuccess { saved ->
+                    tasks = if (tasks.any { it.id == saved.id }) tasks.map { if (it.id == saved.id) saved else it } else listOf(saved) + tasks
+                    onSaved()
+                }
+                .onFailure { alertFailure("Couldn't save the opportunity", it, "Please try again.") }
         }
     }
 
@@ -875,33 +909,36 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         val t = token ?: return
         tasks = tasks.filterNot { it.id == task.id }
         viewModelScope.launch {
-            TapcardApi.deleteTask(t, task.id).onFailure { refreshPlanner() }
+            // A refused delete puts the row back and says why.
+            TapcardApi.deleteTask(t, task.id).onFailure {
+                refreshPlanner()
+                alertFailure("Couldn't delete the opportunity", it)
+            }
         }
     }
 
-    fun addAppointment(name: String, email: String?, startAt: String, endAt: String, notes: String?) {
+    /** Creates or updates an appointment; [onSaved] closes the form. */
+    fun saveAppointment(appt: Appointment, onSaved: () -> Unit) {
         val t = token ?: return
-        if (name.isBlank()) {
-            activeAlert = AppAlert("Name needed", "Add a name for this appointment.")
+        if (appt.name.isBlank()) {
+            activeAlert = AppAlert("Who is it with?", "Choose a contact or add a name for this appointment.")
             return
         }
+        if (isSaving) return
+        isSaving = true
         viewModelScope.launch {
-            TapcardApi.createAppointment(t, name, email, startAt, endAt, notes)
-                .onSuccess { refreshPlanner() }
-                .onFailure { alertFailure("Couldn't add", it, "Please try again.") }
-        }
-    }
-
-    fun editAppointment(appt: Appointment, name: String, email: String?, startAt: String, endAt: String, notes: String?) {
-        val t = token ?: return
-        if (name.isBlank()) {
-            activeAlert = AppAlert("Name needed", "Add a name for this appointment.")
-            return
-        }
-        viewModelScope.launch {
-            TapcardApi.updateAppointment(t, appt.id, name, email, startAt, endAt, notes)
-                .onSuccess { refreshPlanner() }
-                .onFailure { alertFailure("Couldn't save", it, "Please try again.") }
+            val result = if (appt.id.isBlank()) TapcardApi.createAppointment(t, appt) else TapcardApi.updateAppointment(t, appt)
+            isSaving = false
+            result
+                .onSuccess { saved ->
+                    appointments = if (appointments.any { it.id == saved.id }) {
+                        appointments.map { if (it.id == saved.id) saved else it }
+                    } else {
+                        appointments + saved
+                    }
+                    onSaved()
+                }
+                .onFailure { alertFailure("Couldn't save the appointment", it, "Please try again.") }
         }
     }
 
@@ -909,7 +946,10 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
         val t = token ?: return
         appointments = appointments.filterNot { it.id == appt.id }
         viewModelScope.launch {
-            TapcardApi.deleteAppointment(t, appt.id).onFailure { refreshPlanner() }
+            TapcardApi.deleteAppointment(t, appt.id).onFailure {
+                refreshPlanner()
+                alertFailure("Couldn't delete the appointment", it)
+            }
         }
     }
 
@@ -958,14 +998,15 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             activeAlert = AppAlert("Sign in needed", "Sign in to save contacts to your account.")
             return
         }
-        val contact = contactDraft.copy(notes = contactDetails.composed).withWhatsAppFromMobile()
+        val contact = contactDraft.copy(notes = contactDetails.composed).withWhatsAppFromMobile(settings.countryCode)
         if (contact.name.isBlank()) {
             activeAlert = AppAlert("Name needed", "Add a name before saving this contact.")
             return
         }
         if (isSaving) return
         isSaving = true
-        val photo = contactPhoto
+        // A screenshot's banner is drawn from the details as saved.
+        val photo = if (contactPhotoIsBanner) runCatching { ContactBanner.jpeg(contact, contactDetails) }.getOrNull() else contactPhoto
         val merge = contactMerge
         val keptSeparate = contactKeptSeparate
         val restored = contactRestored
@@ -1055,7 +1096,7 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
     fun saveLeadAsContact(lead: Lead) {
         val t = token ?: return
         val draft = ContactMatcher.draft(lead.toContact(), contacts, emptyList(), settings.countryCode)
-        val contact = draft.contact.withWhatsAppFromMobile()
+        val contact = draft.contact.withWhatsAppFromMobile(settings.countryCode)
         viewModelScope.launch {
             val result = if (contact.id.isBlank()) TapcardApi.createContact(t, contact)
             else TapcardApi.updateContact(t, contact)
@@ -1592,6 +1633,38 @@ class CardViewModel(app: Application) : AndroidViewModel(app) {
             val scanned = result.getOrNull()?.takeUnless { it.isBlank }?.toContact() ?: Contact()
             val draft = ContactMatcher.draft(scanned, known, knownLeads, settings.countryCode)
             openContactForm(draft.contact, draft.merge, photo, returnTo = AppScreen.SCAN, fromScan = true)
+        }
+    }
+
+    /**
+     * A screenshot (an email signature, a web page) shared to Tapcard or
+     * picked in Contacts, or a camera photo of a signature on a screen or
+     * paper (same path, no card crop): read it on-device, keep only the signature, match it
+     * against who's saved, and open the contact form with a business-card
+     * banner drawn from the details. A matched contact's real card photo is
+     * never replaced.
+     */
+    fun importScreenshot(uri: Uri) {
+        if (isReadingScreenshot) return
+        isReadingScreenshot = true
+        viewModelScope.launch {
+            val text = runCatching { withContext(Dispatchers.Default) { CardScanner.recognize(getApplication(), uri) } }
+            text.exceptionOrNull()?.let {
+                isReadingScreenshot = false
+                alertFailure("Couldn't read the picture", it, "Try another picture.")
+                return@launch
+            }
+            // Your addresses (account, your cards) are the To/Cc of an email, never the sender.
+            val ownEmails = (listOfNotNull(authUserEmail) + cards.map { it.email }).filter { it.isNotBlank() }.toSet()
+            val captured = SignatureReader.contact(text.getOrDefault("").lines(), settings.countryCode, ownEmails)
+            val (known, knownLeads) = matchingPool(includeLeads = true)
+            val draft = ContactMatcher.draft(captured, known, knownLeads, settings.countryCode)
+            val matchedId = draft.contact.id
+            val hasPhoto = matchedId.isNotBlank() &&
+                (cardImages.has(matchedId) || known.firstOrNull { it.id == matchedId }?.cardImageAt?.isNotBlank() == true)
+            isReadingScreenshot = false
+            openContactForm(draft.contact, draft.merge, null, returnTo = AppScreen.CONTACTS, fromScan = true)
+            contactPhotoIsBanner = !hasPhoto && captured != Contact()
         }
     }
 

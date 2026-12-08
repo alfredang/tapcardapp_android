@@ -397,13 +397,9 @@ object TapcardApi {
         json.decodeFromString<TasksResponse>(text).tasks
     }
 
-    suspend fun createTask(token: String, title: String, type: String, dueAt: String?): Result<Task> = runCatching {
-        val payload = buildJsonObject {
-            put("title", title.trim())
-            put("type", type)
-            if (!dueAt.isNullOrBlank()) put("dueAt", dueAt)
-        }.toString()
-        val (code, text) = request("POST", "/api/mobile/tasks", token = token, body = payload)
+    /** Creates an opportunity (a Task with priority, tags and a contact). */
+    suspend fun createTask(token: String, task: Task): Result<Task> = runCatching {
+        val (code, text) = request("POST", "/api/mobile/tasks", token = token, body = task.toServerJson(forUpdate = false))
         if (code !in 200..299) throw Exception(errorFrom(text, code))
         json.decodeFromString<TaskResponse>(text).task ?: throw Exception("Malformed response")
     }
@@ -415,16 +411,22 @@ object TapcardApi {
         json.decodeFromString<TaskResponse>(text).task ?: throw Exception("Malformed response")
     }
 
-    suspend fun updateTask(token: String, id: String, title: String, type: String, dueAt: String?): Result<Task> = runCatching {
-        val payload = buildJsonObject {
-            put("title", title.trim())
-            put("type", type)
-            put("dueAt", dueAt)
-        }.toString()
-        val (code, text) = request("PATCH", "/api/mobile/tasks/$id", token = token, body = payload)
+    suspend fun updateTask(token: String, task: Task): Result<Task> = runCatching {
+        val (code, text) = request("PATCH", "/api/mobile/tasks/${task.id}", token = token, body = task.toServerJson(forUpdate = true))
         if (code !in 200..299) throw Exception(errorFrom(text, code))
         json.decodeFromString<TaskResponse>(text).task ?: throw Exception("Malformed response")
     }
+
+    private fun Task.toServerJson(forUpdate: Boolean): String = buildJsonObject {
+        put("title", title.trim())
+        put("type", type)
+        put("status", status)
+        put("priority", priorityLevel)
+        put("tags", tags.orEmpty())
+        // On an update, null clears the due date / the contact.
+        if (forUpdate || !dueAt.isNullOrBlank()) put("dueAt", dueAt?.takeIf { it.isNotBlank() })
+        if (forUpdate || !contactId.isNullOrBlank()) put("contactId", contactId?.takeIf { it.isNotBlank() })
+    }.toString()
 
     suspend fun deleteTask(token: String, id: String): Result<Unit> = runCatching {
         val (code, text) = request("DELETE", "/api/mobile/tasks/$id", token = token)
@@ -439,46 +441,28 @@ object TapcardApi {
         json.decodeFromString<AppointmentsResponse>(text).appointments
     }
 
-    suspend fun createAppointment(
-        token: String,
-        name: String,
-        email: String?,
-        startAt: String,
-        endAt: String,
-        notes: String?,
-    ): Result<Appointment> = runCatching {
-        val payload = buildJsonObject {
-            put("name", name.trim())
-            if (!email.isNullOrBlank()) put("email", email.trim())
-            put("startAt", startAt)
-            put("endAt", endAt)
-            if (!notes.isNullOrBlank()) put("notes", notes.trim())
-        }.toString()
-        val (code, text) = request("POST", "/api/mobile/appointments", token = token, body = payload)
+    suspend fun createAppointment(token: String, appt: Appointment): Result<Appointment> = runCatching {
+        val (code, text) = request("POST", "/api/mobile/appointments", token = token, body = appt.toServerJson(forUpdate = false))
         if (code !in 200..299) throw Exception(errorFrom(text, code))
         json.decodeFromString<AppointmentResponse>(text).appointment ?: throw Exception("Malformed response")
     }
 
-    suspend fun updateAppointment(
-        token: String,
-        id: String,
-        name: String,
-        email: String?,
-        startAt: String,
-        endAt: String,
-        notes: String?,
-    ): Result<Appointment> = runCatching {
-        val payload = buildJsonObject {
-            put("name", name.trim())
-            put("email", email?.trim() ?: "")
-            put("startAt", startAt)
-            put("endAt", endAt)
-            put("notes", notes?.trim() ?: "")
-        }.toString()
-        val (code, text) = request("PATCH", "/api/mobile/appointments/$id", token = token, body = payload)
+    suspend fun updateAppointment(token: String, appt: Appointment): Result<Appointment> = runCatching {
+        val (code, text) = request("PATCH", "/api/mobile/appointments/${appt.id}", token = token, body = appt.toServerJson(forUpdate = true))
         if (code !in 200..299) throw Exception(errorFrom(text, code))
         json.decodeFromString<AppointmentResponse>(text).appointment ?: throw Exception("Malformed response")
     }
+
+    private fun Appointment.toServerJson(forUpdate: Boolean): String = buildJsonObject {
+        put("name", name.trim())
+        if (forUpdate) put("email", email?.trim().orEmpty()) else if (!email.isNullOrBlank()) put("email", email.trim())
+        put("startAt", startAt)
+        put("endAt", endAt)
+        put("status", status)
+        if (forUpdate) put("notes", notes?.trim().orEmpty()) else if (!notes.isNullOrBlank()) put("notes", notes.trim())
+        // Must be one of your own contacts; null unlinks it.
+        if (forUpdate || !contactId.isNullOrBlank()) put("contactId", contactId?.takeIf { it.isNotBlank() })
+    }.toString()
 
     suspend fun deleteAppointment(token: String, id: String): Result<Unit> = runCatching {
         val (code, text) = request("DELETE", "/api/mobile/appointments/$id", token = token)

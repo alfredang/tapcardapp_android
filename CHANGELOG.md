@@ -3,6 +3,72 @@
 All notable changes to Tapcard (Android) are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com).
 
+## [1.8.0] — 2026-12-08 · versionCode 8
+
+### What's new
+- Add a contact from a photo of an email signature, or from a screenshot. It is read on your phone and saved with a business card drawn from the details.
+- Opportunities replace Tasks in the Planner: contact, priority, tags and due date.
+- Appointments are linked to your contacts.
+- Voice: say an opportunity or an appointment and the form fills itself in.
+- The sender's email is read from an email header.
+- Swipe left to delete an opportunity or appointment; tap X to redo a wrong dictation.
+
+Brings the Android app level with the iOS screenshot and voice features.
+
+### Added
+- **Contacts from a screenshot.** Contacts has **Scan a card** and **Add from a
+  signature or screenshot** (Photograph an email signature, or pick a
+  screenshot), and Tapcard accepts images shared from other apps. Cards' "Whose
+  business card is this?" also offers **Someone else's — photo of an email
+  signature** and **Someone else's — from a screenshot**.
+- **Photograph an email signature.** **Take a photo of a signature** (first in
+  the menu) opens the camera: photograph a signature shown on a computer screen
+  or on paper and it is read exactly like a screenshot (signature reader, drawn
+  card banner as the card photo), full frame, with no business-card crop. Asks
+  for camera access the first time.
+  The screenshot or photo is read on-device (ML Kit) in signature mode: the message
+  around the signature (greetings, sentences, sign-offs, To/Cc lines,
+  disclaimers, "Facebook | Instagram") and slogans are dropped, and repeats in a
+  line are removed. Labelled numbers go where they belong (Main, DID, Tel, M,
+  HP, Fax; an unlabelled Singapore 8/9 number is a mobile, 6 a landline): the
+  direct line is the phone and the main line the Office no.
+- **The sender's email address from the email header.** When the From/To/Cc
+  header is in the screenshot or photo ("from: Natalie Oh
+  <Natalie_Oh@kwsh.org.sg>", Gmail's details, Outlook's "From:", or a "from:"
+  label with the address on a later line), the sender's address becomes the
+  contact's email (lower-cased), and their name when no signature shows. Your
+  own addresses (the signed-in account and your cards) and the To/Cc lines
+  never count. The header lines, "to me, …" and the sent time are kept out of
+  the signature, and a line said twice (the name in the header and in the
+  signature) is read once, where it last appears. The capture merges into the
+  saved contact (email > phone > full name), filling in the email: no duplicate.
+- **A business-card banner** for a screenshot contact: a coloured band with the
+  company's initials and name, the person's details beside it (same design as
+  iOS). It updates as you edit the form and is saved as the contact's card
+  photo; a matched contact's existing card photo is never replaced.
+- **Opportunities** in the Planner (Tasks renamed): a title, a contact, a
+  priority (High / Medium / Low), tags and a due date; a tag filter; open ones
+  first, then by priority and due date.
+- **Appointments linked to contacts**, with one-tap durations (30 min – 2 h) and
+  a status.
+- **Voice first.** The Planner's mic, and the new **Say an opportunity** /
+  **Set an appointment** buttons on a contact's form, open the form already
+  listening (Android speech recognition, partial results, stops when you stop
+  talking). What's said fills the contact, priority, tags, due date or start
+  time, duration and topic ("next Tuesday at 3pm", "20 December", "in 3 days",
+  "noon"...). Long-press the app icon for **Add opportunity** and **Set
+  appointment**.
+- **Each contact's form lists its opportunities and appointments.** The old
+  free-text "Opportunities" field is now **Notes**.
+- **Swipe left to delete** an opportunity or appointment, on a contact's form and in
+  the Planner (a refused delete puts the row back and says why); a **✕** clears the
+  opportunity title or appointment topic, and the transcript, to dictate it again.
+
+### Changed
+- WhatsApp is never filled from a landline (Singapore 6xxx, Malaysian
+  non-01 numbers).
+- Needs the microphone permission (asked the first time you speak).
+
 ## [1.7.0] — 2026-12-04 · versionCode 7
 
 Brings the Android app level with iOS 1.7.0 (and the 1.6.9 fix).

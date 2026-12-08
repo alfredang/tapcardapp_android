@@ -1,5 +1,6 @@
 package com.tertiaryinfotech.tapcard.model
 
+import com.tertiaryinfotech.tapcard.util.PhoneNumber
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -89,7 +90,10 @@ data class DigitalCard(
      */
     fun toContact(): Contact {
         val mobileFirst = phone.trim().ifEmpty { officePhone.trim() }
-        val whatsappNumber = whatsapp.trim().ifEmpty { phone.trim() }
+        // A landline (a signature's direct line) is never WhatsApp.
+        val whatsappNumber = whatsapp.trim().ifEmpty {
+            phone.trim().takeUnless { PhoneNumber.isLikelyLandline(it) }.orEmpty()
+        }
         val extras = buildList {
             if (phone.isNotBlank() && officePhone.isNotBlank()) add("Office: ${officePhone.trim()}")
             if (website.isNotBlank()) add("Website: ${website.trim()}")
@@ -113,7 +117,11 @@ data class DigitalCard(
      * nothing to fill (WhatsApp already set, or no mobile).
      */
     fun withWhatsAppFromMobile(): DigitalCard? =
-        if (whatsapp.isBlank() && phone.count(Char::isDigit) >= 6) copy(whatsapp = phone.trim()) else null
+        if (whatsapp.isBlank() && phone.count(Char::isDigit) >= 6 && !PhoneNumber.isLikelyLandline(phone)) {
+            copy(whatsapp = phone.trim())
+        } else {
+            null
+        }
 
     /**
      * This card with the fields an edit changed ([edited] vs [original]) applied

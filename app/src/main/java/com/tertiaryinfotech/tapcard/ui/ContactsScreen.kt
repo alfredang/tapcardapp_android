@@ -2,6 +2,9 @@ package com.tertiaryinfotech.tapcard.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
@@ -42,9 +45,13 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,6 +104,12 @@ fun ContactsScreen(vm: CardViewModel) {
     var filterTag by remember { mutableStateOf<String?>(null) }
     var showTagManager by remember { mutableStateOf(false) }
     val shareMyCard = { vm.cards.firstOrNull()?.let { vm.openShare(it) } ?: Unit }
+    // A screenshot of an email signature or a web page → a contact.
+    val pickScreenshot = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.importScreenshot(uri)
+    }
+    // A photo of a signature on a computer screen or paper, read the same way.
+    val photographSignature = rememberSignaturePhoto(vm)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -135,6 +148,18 @@ fun ContactsScreen(vm: CardViewModel) {
                     IconButton(onClick = { vm.openContactForm() }) {
                         Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact", tint = MaterialTheme.colorScheme.onSurface)
                     }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CaptureButton("Scan a card", Icons.Filled.DocumentScanner, Modifier.fillMaxWidth(), onClick = vm::startScan)
+                    SignatureCaptureRow(
+                        onPhoto = photographSignature,
+                        onScreenshot = {
+                            pickScreenshot.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    )
                 }
             }
 
@@ -196,6 +221,70 @@ fun ContactsScreen(vm: CardViewModel) {
     }
 
     if (showTagManager) TagManagerSheet(vm) { showTagManager = false }
+}
+
+/** "Scan a card": capture someone from their paper business card. */
+@Composable
+private fun CaptureButton(text: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(BrandBlue.copy(alpha = 0.10f))
+            .border(1.dp, BrandBlue.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+            .tappable(onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, color = BrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+    }
+}
+
+/**
+ * "Add from a signature or screenshot": photograph an email signature on a
+ * screen or paper (first), or pick a screenshot. Both are read by the
+ * signature reader, not the business-card scan.
+ */
+@Composable
+private fun SignatureCaptureRow(onPhoto: () -> Unit, onScreenshot: () -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(BrandBlue.copy(alpha = 0.10f))
+                .border(1.dp, BrandBlue.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                .tappable { menuOpen = true }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Screenshot, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Add from a signature or screenshot", color = BrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(
+                    "Photograph an email signature, or pick a screenshot",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("Take a photo of a signature") },
+                leadingIcon = { Icon(Icons.Filled.PhotoCamera, contentDescription = null) },
+                onClick = { menuOpen = false; onPhoto() },
+            )
+            DropdownMenuItem(
+                text = { Text("Choose a screenshot") },
+                leadingIcon = { Icon(Icons.Filled.Screenshot, contentDescription = null) },
+                onClick = { menuOpen = false; onScreenshot() },
+            )
+        }
+    }
 }
 
 private fun leadMatches(l: Lead, q: String) =
